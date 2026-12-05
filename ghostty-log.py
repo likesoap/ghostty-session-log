@@ -26,7 +26,9 @@ from wcwidth import wcwidth  # noqa: E402
 
 LOG_DIR = os.path.expanduser("~/ghostty-logs")
 MARK = "[fullscreen program: not recorded here, see raw log]"
+MARK_END = "[fullscreen ended]"
 ALT_RE = re.compile(rb"\x1b\[\?(?:47|1047|1049)([hl])")
+PROMPT_RE = re.compile(rb"\x1b\]133;A(?:\x07|\x1b\\)")  # OSC 133;A from the zsh precmd hook
 PARTIAL_RE = re.compile(rb"\x1b(?:\[(?:\?[0-9]{0,4})?)?$")  # escape cut off by a chunk boundary
 HOLD_BACK = 3  # rows kept back while busy: zsh may redraw a wrapped command line upward
 
@@ -99,8 +101,20 @@ class Renderer:
         self._chunk(data[pos:])
 
     def _chunk(self, data):
-        if data and not self.alt:  # alt-screen content is dropped
-            self.stream.feed(data)
+        if not data:
+            return
+        if self.alt:
+            m = PROMPT_RE.search(data)
+            if not m:
+                return  # still inside the full-screen program
+            # A shell prompt means the program is gone even if it never sent
+            # ?1049l (SIGKILL, crash, reset). Drop its tail and resume.
+            self.alt = False
+            self.write(MARK_END)
+            data = data[m.end():]
+            if not data:
+                return
+        self.stream.feed(data)
 
     def tick(self, idle):
         y = self.screen.cursor.y

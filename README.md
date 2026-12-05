@@ -62,6 +62,10 @@ Logs older than 30 days are deleted automatically when a new session starts.
   terminal or `open -t <clean.txt>`.
 - Full-screen programs (`vim`, `less`, `top`, `opencode`, …) are not rendered
   into `.clean.txt`; a marker line is written instead. Use the raw log for those.
+- If a full-screen program dies without restoring the screen (SIGKILL, crash,
+  `reset`), the next shell prompt ends the marker block. The zsh hook emits an
+  `OSC 133;A` prompt marker for this; the clean copy resumes and the raw log is
+  untouched.
 - The active-log guard is best-effort and covers direct shell readers; it is
   not a security boundary. `ghostlog` and `render` also refuse the active log.
 

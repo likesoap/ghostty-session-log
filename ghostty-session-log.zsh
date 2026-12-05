@@ -25,6 +25,16 @@ fi
 # --- Fix Backspace (^?) in script PTY ---
 [[ -n "$UNDER_LOGGING" ]] && stty erase '^?'
 
+# --- Prompt marker: lets the follower leave alt-screen mode after a TUI crash ---
+# A full-screen program killed with SIGKILL never sends ?1049l, so the renderer
+# would drop the rest of the session. precmd runs before every prompt, which is
+# exactly the signal we need. OSC 133;A is the standard "prompt start" marker.
+if [[ -n "$UNDER_LOGGING" ]]; then
+    autoload -Uz add-zsh-hook
+    _gsl_prompt_marker() { print -n $'\e]133;A\a' }
+    add-zsh-hook precmd _gsl_prompt_marker
+fi
+
 # --- Feedback Loop Prevention ---
 function _safe_log_check() {
     local cmd="$1" arg live="${CURRENT_GHOSTTY_LOG%.raw.log}.clean.txt"; shift
