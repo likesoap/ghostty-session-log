@@ -1,9 +1,10 @@
 # Ghostty Session Logger (macOS)
 
 Automatic terminal session recording for **Ghostty + zsh**, with a live cleaned
-copy and a guard that prevents reading the active log in the same session.
+copy and a best-effort guard against accidentally reading the active log in the
+same session.
 
-<!-- REVIEW(active-log, alt-recovery, width): behavior below changed after the initial import. -->
+<!-- REVIEW(active-log, alt-recovery, width, token-zle): behavior below changed after the initial import. -->
 
 ## What it does
 
@@ -13,8 +14,12 @@ copy and a guard that prevents reading the active log in the same session.
   - `*.clean.txt` — a live, readable rendering at the session's startup width
 - `ghostlog` re-renders the raw log at the current terminal width, so the
   wrapping matches the window you are reading in.
-- Reading the active raw or clean log in the same session is blocked to avoid a
-  feedback loop.
+- Each session filename contains a random token. A ZLE `accept-line` guard
+  refuses interactive commands whose typed line mentions the token,
+  `CURRENT_GHOSTTY_LOG`, or the log directory. Command-name wrappers add a second
+  best-effort layer for post-expansion arguments.
+- This is not a security boundary: scripts, subprocesses, variable indirection,
+  and copies can bypass it.
 - `ghostlog` shows a menu of recent logs and pages the selected raw log.
 
 ## Requirements
@@ -48,7 +53,7 @@ Then open a new Ghostty window.
 | --- | --- |
 | `~/ghostty-session-log/` | Installed program (`ghostty-session-log.zsh`, `ghostty-log.py`, `vendor/`) |
 | `~/ghostty-logs/` | Session logs (directory mode 755, files mode 644; world-readable) |
-| `~/ghostty-logs/*.raw.log` | Raw terminal byte stream |
+| `~/ghostty-logs/*.raw.log` | Raw terminal byte stream (filename includes a random session token) |
 | `~/ghostty-logs/*.clean.txt` | Live rendered text at the session's startup width (best effort); `ghostlog` re-renders raw at the current width |
 | `~/ghostty-logs/*.sha256` | Checksum written when a session ends |
 | `~/ghostty-logs/follower.err` | Python helper errors, if any |
@@ -66,7 +71,7 @@ sensitive data, `chmod 600` it and consider deleting it.
 
 ## Usage
 
-<!-- REVIEW(active-log, alt-recovery, width): usage notes for the changed behavior. -->
+<!-- REVIEW(active-log, alt-recovery, width, token-zle): usage notes for the changed behavior. -->
 
 - Recording starts by itself; just use the terminal.
 - Run `ghostlog` to pick one of the 15 most recent logs. It renders the raw log
@@ -81,8 +86,12 @@ sensitive data, `chmod 600` it and consider deleting it.
   `reset`), the next shell prompt ends the marker block. The zsh hook emits an
   `OSC 133;A` prompt marker for this; the clean copy resumes and the raw log is
   untouched.
-- The active-log guard is best-effort and covers direct shell readers; it is
-  not a security boundary. `ghostlog` and `render` also refuse the active log.
+- The active-log guard is best-effort. The ZLE `accept-line` check sees the
+  whole typed line, including redirections; shell wrappers cover expanded
+  arguments of common readers. `open` and `ghostlog` are exempt because they do
+  not print the file into the PTY. It is not a security boundary: scripts,
+  subprocesses, variable indirection, and copies can bypass it. `ghostlog` and
+  `render` also refuse the active log.
 
 ## Uninstall
 
