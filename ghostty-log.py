@@ -40,6 +40,16 @@ class Screen(pyte.Screen):
         super().__init__(cols, rows)
         self.out = out
         self.done = 0  # rows [0, done) were already written
+        self.started = False  # after a full clear, wait for the first non-empty row
+
+    def reset(self):
+        # pyte resets the screen on RIS (ESC c); save visible rows first, then
+        # make our row watermark follow the cleared screen.
+        if getattr(self, "out", None) is not None:
+            self.flush(self.last_row() + 1)
+        super().reset()
+        self.done = 0
+        self.started = False
 
     def text(self, y):
         row, chars, skip = self.buffer[y], [], False
@@ -53,9 +63,19 @@ class Screen(pyte.Screen):
         return "".join(chars).rstrip()
 
     def flush(self, upto):
-        for y in range(self.done, upto):
-            self.out(self.text(y))
-        self.done = max(self.done, upto)
+        y = self.done
+        while y < upto:
+            text = self.text(y)
+            if not self.started and not text:
+                # Skip the blank rows left by a full clear without advancing
+                # `done`: the cursor may still move back up and write there.
+                y += 1
+                continue
+            self.started = True
+            self.out(text)
+            y += 1
+        if self.started:
+            self.done = max(self.done, y)
 
     def last_row(self):
         return max((y for y in range(self.lines) if self.text(y)), default=-1)
@@ -64,17 +84,21 @@ class Screen(pyte.Screen):
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         if self.cursor.y == bottom and top == 0:  # top row is about to scroll away
             if self.done == 0:
-                self.out(self.text(0))
+                text = self.text(0)
+                if self.started or text:
+                    self.started = True
+                    self.out(text)
             else:
                 self.done -= 1
         super().index()
 
     def erase_in_display(self, how=0, *args, **kwargs):
-        if how in (2, 3):  # `clear`: save what is on screen first
+        if how in (2, 3):  # full-screen erase: save what is on screen first
             self.flush(self.last_row() + 1)
         super().erase_in_display(how, *args, **kwargs)
         if how in (2, 3):
-            self.done = self.cursor.y
+            self.done = 0
+            self.started = False
 
 
 class Renderer:
