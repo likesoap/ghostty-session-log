@@ -1,0 +1,172 @@
+#!/bin/sh
+# Install or remove Ghostty session logging for the current user (macOS only).
+#
+#   ./install.sh              install / update
+#   ./install.sh --uninstall  remove the .zshrc hook and the installed files
+#
+# Running the installer again is safe.
+
+set -eu
+
+SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+TARGET_DIR="$HOME/ghostty-session-log"
+LOG_DIR="$HOME/ghostty-logs"
+ZSHRC="$HOME/.zshrc"
+MARK_BEGIN="# >>> Ghostty session logging >>>"
+MARK_END="# <<< Ghostty session logging <<<"
+HOOK_PATH="ghostty-session-log/ghostty-session-log.zsh"
+
+MODE=install
+case "${1:-}" in
+    "") ;;
+    --uninstall) MODE=uninstall ;;
+    -h|--help)
+        printf 'Usage: %s [--uninstall]\n' "$0"
+        exit 0
+        ;;
+    *)
+        printf 'Unknown argument: %s\n' "$1" >&2
+        exit 2
+        ;;
+esac
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = Darwin ] || die "This solution is macOS-only."
+[ -n "${HOME:-}" ] || die "HOME is not set."
+command -v zsh >/dev/null 2>&1 || die "zsh not found."
+command -v script >/dev/null 2>&1 || die "script(1) not found."
+
+backup_zshrc() {
+    [ -f "$ZSHRC" ] || return 0
+    bak="$ZSHRC.bak-ghostty-$(date +%Y%m%d-%H%M%S)-$$"
+    cp -p "$ZSHRC" "$bak"
+    say "Backed up .zshrc -> $bak"
+}
+
+install_files() {
+    [ -f "$SRC_DIR/ghostty-session-log.zsh" ] || die "missing ghostty-session-log.zsh in $SRC_DIR"
+    [ -f "$SRC_DIR/ghostty-log.py" ] || die "missing ghostty-log.py in $SRC_DIR"
+    [ -d "$SRC_DIR/vendor/pyte" ] || die "missing vendor/pyte in $SRC_DIR"
+
+    umask 022
+    mkdir -p "$TARGET_DIR"
+
+    for f in ghostty-session-log.zsh ghostty-log.py README.md install.sh; do
+        [ -f "$SRC_DIR/$f" ] || continue
+        [ "$SRC_DIR/$f" = "$TARGET_DIR/$f" ] && continue
+        cp -p "$SRC_DIR/$f" "$TARGET_DIR/$f"
+    done
+
+    if [ "$SRC_DIR/vendor" != "$TARGET_DIR/vendor" ]; then
+        rm -rf "$TARGET_DIR/vendor"
+        cp -R "$SRC_DIR/vendor" "$TARGET_DIR/vendor"
+    fi
+
+    chmod +x "$TARGET_DIR/install.sh" 2>/dev/null || :
+    say "Installed files in $TARGET_DIR"
+}
+
+add_hook() {
+    if [ -f "$ZSHRC" ] && grep -qF "$HOOK_PATH" "$ZSHRC"; then
+        say ".zshrc already sources the script; leaving it unchanged."
+        return 0
+    fi
+
+    backup_zshrc
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
+    {
+        printf '%s\n' "$MARK_BEGIN"
+        printf '%s\n' '[[ -r "$HOME/ghostty-session-log/ghostty-session-log.zsh" ]] \'
+        printf '%s\n' '    && source "$HOME/ghostty-session-log/ghostty-session-log.zsh"'
+        printf '%s\n' "$MARK_END"
+        if [ -f "$ZSHRC" ]; then cat "$ZSHRC"; fi
+    } > "$tmp"
+
+    if ! zsh -n "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        die "generated .zshrc failed the syntax check; nothing changed."
+    fi
+
+    cat "$tmp" > "$ZSHRC"
+    rm -f "$tmp"
+    say "Added the source block to $ZSHRC"
+}
+
+remove_hook() {
+    [ -f "$ZSHRC" ] || { say "No $ZSHRC; nothing to remove."; return 0; }
+
+    if ! grep -qF "$HOOK_PATH" "$ZSHRC" && ! grep -qF "$MARK_BEGIN" "$ZSHRC"; then
+        say "No Ghostty session logging block found in .zshrc."
+        return 0
+    fi
+
+    backup_zshrc
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
+    awk '
+        /^# >>> Ghostty session logging >>>$/ { inblock = 1; next }
+        /^# <<< Ghostty session logging <<<$/ { inblock = 0; next }
+        inblock { next }
+        index($0, "ghostty-session-log/ghostty-session-log.zsh") { next }
+        /^# --- Ghostty session recording/ { next }
+        { print }
+    ' "$ZSHRC" > "$tmp"
+
+    if ! zsh -n "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        die "rewritten .zshrc failed the syntax check; nothing changed."
+    fi
+
+    cat "$tmp" > "$ZSHRC"
+    rm -f "$tmp"
+    say "Removed the source block from $ZSHRC"
+}
+
+check_python() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        say "warning: python3 not found; sessions will write raw logs only."
+        return 0
+    fi
+    if ! python3 - "$TARGET_DIR/vendor" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import pyte
+import wcwidth
+PY
+    then
+        say "warning: python3 cannot import the bundled pyte/wcwidth."
+    fi
+}
+
+remove_files() {
+    if [ "$SRC_DIR" = "$TARGET_DIR" ]; then
+        say "The program directory is the folder containing this installer."
+        say "Remove it manually after this script exits:"
+        say "  rm -rf \"$TARGET_DIR\""
+    elif [ -d "$TARGET_DIR" ]; then
+        rm -rf "$TARGET_DIR"
+        say "Removed $TARGET_DIR"
+    fi
+    say "Logs were kept in $LOG_DIR (delete manually if no longer needed)."
+}
+
+if [ "$MODE" = install ]; then
+    install_files
+    zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
+    add_hook
+    check_python
+
+    say ""
+    say "Done. Open a new Ghostty window to start recording."
+    say "  raw logs:   $LOG_DIR/*.raw.log"
+    say "  clean logs: $LOG_DIR/*.clean.txt"
+    say "  menu:       ghostlog"
+    say "  uninstall:  $TARGET_DIR/install.sh --uninstall"
+else
+    remove_hook
+    remove_files
+    say ""
+    say "Done. Open a new Ghostty window to stop recording new sessions."
+    say "Existing windows keep recording until they are closed."
+fi

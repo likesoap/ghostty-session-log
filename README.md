@@ -1,0 +1,101 @@
+# Ghostty Session Logger (macOS)
+
+Automatic terminal session recording for **Ghostty + zsh**, with a live cleaned
+copy and a guard that prevents reading the active log in the same session.
+
+## What it does
+
+- Every interactive Ghostty window/tab starts a recording automatically.
+- Two files are produced per session:
+  - `*.raw.log` — the raw terminal byte stream (source of truth)
+  - `*.clean.txt` — a live, readable rendering produced by a small Python helper
+- Reading the active raw or clean log in the same session is blocked to avoid a
+  feedback loop.
+- `ghostlog` shows a menu of recent logs and pages their clean copy.
+
+## Requirements
+
+- macOS with Ghostty
+- zsh (default on macOS)
+- python3 (used for the clean copy; without it only raw logs are written)
+
+`pyte` and `wcwidth` are bundled in `vendor/`. No `pip install` is needed.
+
+## Install
+
+```sh
+cd /path/to/ghostty-logger
+./install.sh
+```
+
+The installer:
+
+1. Copies the runtime files to `~/ghostty-session-log/`
+2. Backs up `~/.zshrc` to `~/.zshrc.bak-ghostty-<timestamp>-<pid>`
+3. Adds the source block to the top of `~/.zshrc` (skipped if already present)
+4. Checks that `zsh` syntax is valid and that `python3` can import the bundled
+   libraries
+
+Then open a new Ghostty window.
+
+## Directories and files used
+
+| Path | Purpose |
+| --- | --- |
+| `~/ghostty-session-log/` | Installed program (`ghostty-session-log.zsh`, `ghostty-log.py`, `vendor/`) |
+| `~/ghostty-logs/` | Session logs (directory mode 700, files mode 600) |
+| `~/ghostty-logs/*.raw.log` | Raw terminal byte stream |
+| `~/ghostty-logs/*.clean.txt` | Live rendered text (best effort) |
+| `~/ghostty-logs/*.sha256` | Checksum written when a session ends |
+| `~/ghostty-logs/follower.err` | Python helper errors, if any |
+| `~/.zshrc` | One source block added at the top |
+| `~/.zshrc.bak-ghostty-*` | Backups created by the installer |
+
+Logs older than 30 days are deleted automatically when a new session starts.
+
+## Usage
+
+- Recording starts by itself; just use the terminal.
+- Run `ghostlog` to pick one of the 15 most recent logs and read its clean copy.
+- Full-screen programs (`vim`, `less`, `top`, `opencode`, …) are not rendered
+  into `.clean.txt`; a marker line is written instead. Use the raw log for those.
+
+## Uninstall
+
+```sh
+cd /path/to/ghostty-logger
+./install.sh --uninstall
+```
+
+This removes the source block from `~/.zshrc`. It also removes
+`~/ghostty-session-log/` unless the installer itself is running from that
+directory; in that case it prints the command to remove the folder manually:
+
+```sh
+rm -rf ~/ghostty-session-log
+```
+
+Logs are **kept** by the uninstaller. Delete them manually if you no longer need
+them:
+
+```sh
+rm -rf ~/ghostty-logs
+```
+
+Open a new Ghostty window after uninstalling. Existing windows keep recording
+until they are closed.
+
+## Manual uninstall
+
+If the installer is no longer available:
+
+1. Open `~/.zshrc` and remove the block that sources
+   `~/ghostty-session-log/ghostty-session-log.zsh`.
+2. Remove the program:
+   ```sh
+   rm -rf ~/ghostty-session-log
+   ```
+3. Optionally remove the logs:
+   ```sh
+   rm -rf ~/ghostty-logs
+   ```
