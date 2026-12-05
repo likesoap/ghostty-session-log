@@ -47,7 +47,7 @@ Then open a new Ghostty window.
 | Path | Purpose |
 | --- | --- |
 | `~/ghostty-session-log/` | Installed program (`ghostty-session-log.zsh`, `ghostty-log.py`, `vendor/`) |
-| `~/ghostty-logs/` | Session logs (directory mode 700, files mode 600) |
+| `~/ghostty-logs/` | Session logs (directory mode 755, files mode 644; world-readable) |
 | `~/ghostty-logs/*.raw.log` | Raw terminal byte stream |
 | `~/ghostty-logs/*.clean.txt` | Live rendered text at the session's startup width (best effort); `ghostlog` re-renders raw at the current width |
 | `~/ghostty-logs/*.sha256` | Checksum written when a session ends |
@@ -56,8 +56,13 @@ Then open a new Ghostty window.
 | `~/.zshrc.bak-ghostty-*` | Backups created by the installer |
 
 <!-- REVIEW(width): .clean.txt is the live cache; ghostlog re-renders raw at the current width. -->
+<!-- REVIEW(permissions): logs are intentionally world-readable (755/644) for sharing. -->
 
 Logs older than 30 days are deleted automatically when a new session starts.
+
+Logs are **world-readable by design** so they can be shared. Only the owner keeps
+write access. Do not record passwords or other secrets; if a log does contain
+sensitive data, `chmod 600` it and consider deleting it.
 
 ## Usage
 

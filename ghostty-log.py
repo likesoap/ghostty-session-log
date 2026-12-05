@@ -198,7 +198,8 @@ def alive(pid):
 def follow(path, pid, cols):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)  # survive the terminal closing
     base = base_of(path)
-    out = open(base + ".clean.txt", "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600))
+    # REVIEW(permissions): clean copy is world-readable (644) for sharing.
+    out = open(base + ".clean.txt", "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o644))
 
     def write(line):
         out.write(line + "\n")
@@ -226,7 +227,8 @@ def follow(path, pid, cols):
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
-    with open(base + ".sha256", "w") as f:
+    # REVIEW(permissions): checksum is world-readable (644) for sharing.
+    with open(base + ".sha256", "w", opener=lambda p, f: os.open(p, f, 0o644)) as f:
         f.write("%s  %s\n" % (h.hexdigest(), os.path.basename(path)))
 
 
