@@ -20,7 +20,8 @@ if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
     [[ -n "$CURRENT_GHOSTTY_TOKEN" ]] || CURRENT_GHOSTTY_TOKEN="$(date +%s)${RANDOM}${RANDOM}"
     export CURRENT_GHOSTTY_TOKEN
     export CURRENT_GHOSTTY_LOG="$LOG_DIR/ghostty_$(date +%Y%m%d_%H%M%S)_$$_${CURRENT_GHOSTTY_TOKEN}.raw.log"
-    find "$LOG_DIR" -name 'ghostty_*' -mtime +30 -delete 2>/dev/null
+    # REVIEW(retention): no automatic age-based deletion. Logs are kept until
+    # the user removes them; watch ~/ghostty-logs for disk growth.
     print -P '%F{blue}[Ghostty Session Recording Started]%f'
     (umask 022; : > "$CURRENT_GHOSTTY_LOG")
     chmod 644 "$CURRENT_GHOSTTY_LOG" 2>/dev/null

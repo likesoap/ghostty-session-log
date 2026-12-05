@@ -62,8 +62,10 @@ Then open a new Ghostty window.
 
 <!-- REVIEW(width): .clean.txt is the live cache; ghostlog re-renders raw at the current width. -->
 <!-- REVIEW(permissions): logs are intentionally world-readable (755/644) for sharing. -->
+<!-- REVIEW(retention): automatic 30-day deletion was removed. -->
 
-Logs older than 30 days are deleted automatically when a new session starts.
+Logs are kept until you delete them; there is no automatic age-based cleanup.
+Watch the size of `~/ghostty-logs` if you record long sessions.
 
 Logs are **world-readable by design** so they can be shared. Only the owner keeps
 write access. Do not record passwords or other secrets; if a log does contain
