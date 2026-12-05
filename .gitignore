@@ -1,3 +1,4 @@
+# REVIEW(git): created when this directory was initialized as a git repo.
 __pycache__/
 *.py[cod]
 .DS_Store

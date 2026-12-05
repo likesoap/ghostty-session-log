@@ -3,6 +3,8 @@
 Automatic terminal session recording for **Ghostty + zsh**, with a live cleaned
 copy and a guard that prevents reading the active log in the same session.
 
+<!-- REVIEW(active-log, alt-recovery, width): behavior below changed after the initial import. -->
+
 ## What it does
 
 - Every interactive Ghostty window/tab starts a recording automatically.
@@ -53,9 +55,13 @@ Then open a new Ghostty window.
 | `~/.zshrc` | One source block added at the top |
 | `~/.zshrc.bak-ghostty-*` | Backups created by the installer |
 
+<!-- REVIEW(width): .clean.txt is the live cache; ghostlog re-renders raw at the current width. -->
+
 Logs older than 30 days are deleted automatically when a new session starts.
 
 ## Usage
+
+<!-- REVIEW(active-log, alt-recovery, width): usage notes for the changed behavior. -->
 
 - Recording starts by itself; just use the terminal.
 - Run `ghostlog` to pick one of the 15 most recent logs. It renders the raw log

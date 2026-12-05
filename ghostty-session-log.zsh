@@ -1,5 +1,6 @@
 # Ghostty session recording (.raw.log) with a live clean copy (.clean.txt) (see README.md).
 # Source from ~/.zshrc, before Oh My Zsh loads. Requires: Ghostty, python3.
+# REVIEW: Blocks tagged REVIEW(...) were changed after the initial import.
 
 _GSL_DIR="${0:A:h}"
 
@@ -26,6 +27,8 @@ fi
 [[ -n "$UNDER_LOGGING" ]] && stty erase '^?'
 
 # --- Prompt marker: lets the follower leave alt-screen mode after a TUI crash ---
+# REVIEW(alt-recovery): emit OSC 133;A before every prompt so the follower can
+# end a full-screen block even when the TUI never sent ?1049l.
 # A full-screen program killed with SIGKILL never sends ?1049l, so the renderer
 # would drop the rest of the session. precmd runs before every prompt, which is
 # exactly the signal we need. OSC 133;A is the standard "prompt start" marker.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# REVIEW(width): the known-limits text below changed with width-aware ghostlog.
 """Turn a raw `script` terminal capture into clean text, live or in batch.
 
   ghostty-log.py follow LOG PID COLS   append clean lines to BASE.clean.txt until PID exits
@@ -11,15 +12,18 @@ Known limits (the .raw.log always keeps everything):
     the raw log at the current terminal width
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
+
+# REVIEW: Changes made after the initial import are tagged `REVIEW(...)`.
+# Grep for `REVIEW(` to find every touched block.
 import glob
 import hashlib
 import os
 import re
-import shutil
+import shutil  # REVIEW(width)
 import signal
 import subprocess
 import sys
-import tempfile
+import tempfile  # REVIEW(active-log)
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))
@@ -28,9 +32,10 @@ from wcwidth import wcwidth  # noqa: E402
 
 LOG_DIR = os.path.expanduser("~/ghostty-logs")
 MARK = "[fullscreen program: not recorded here, see raw log]"
-MARK_END = "[fullscreen ended]"
+MARK_END = "[fullscreen ended]"  # REVIEW(alt-recovery)
 ALT_RE = re.compile(rb"\x1b\[\?(?:47|1047|1049)([hl])")
-PROMPT_RE = re.compile(rb"\x1b\]133;A(?:\x07|\x1b\\)")  # OSC 133;A from the zsh precmd hook
+# REVIEW(alt-recovery): OSC 133;A is emitted by the zsh precmd hook.
+PROMPT_RE = re.compile(rb"\x1b\]133;A(?:\x07|\x1b\\)")
 PARTIAL_RE = re.compile(rb"\x1b(?:\[(?:\?[0-9]{0,4})?)?$")  # escape cut off by a chunk boundary
 HOLD_BACK = 3  # rows kept back while busy: zsh may redraw a wrapped command line upward
 
@@ -42,9 +47,10 @@ class Screen(pyte.Screen):
         super().__init__(cols, rows)
         self.out = out
         self.done = 0  # rows [0, done) were already written
-        self.started = False  # after a full clear, wait for the first non-empty row
+        self.started = False  # REVIEW(clear): wait for the first non-empty row
 
     def reset(self):
+        # REVIEW(clear): keep the row watermark in sync with RIS resets.
         # pyte resets the screen on RIS (ESC c); save visible rows first, then
         # make our row watermark follow the cleared screen.
         if getattr(self, "out", None) is not None:
@@ -65,6 +71,7 @@ class Screen(pyte.Screen):
         return "".join(chars).rstrip()
 
     def flush(self, upto):
+        # REVIEW(clear): skip clear-screen blanks without advancing `done`.
         y = self.done
         while y < upto:
             text = self.text(y)
@@ -83,6 +90,7 @@ class Screen(pyte.Screen):
         return max((y for y in range(self.lines) if self.text(y)), default=-1)
 
     def index(self):
+        # REVIEW(clear): respect `started` while scrolling a cleared screen.
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         if self.cursor.y == bottom and top == 0:  # top row is about to scroll away
             if self.done == 0:
@@ -95,6 +103,7 @@ class Screen(pyte.Screen):
         super().index()
 
     def erase_in_display(self, how=0, *args, **kwargs):
+        # REVIEW(clear): reset the row watermark after a full-screen erase.
         if how in (2, 3):  # full-screen erase: save what is on screen first
             self.flush(self.last_row() + 1)
         super().erase_in_display(how, *args, **kwargs)
@@ -129,6 +138,7 @@ class Renderer:
     def _chunk(self, data):
         if not data:
             return
+        # REVIEW(alt-recovery): leave alt-screen mode when a prompt marker arrives.
         if self.alt:
             m = PROMPT_RE.search(data)
             if not m:
@@ -157,6 +167,8 @@ def base_of(path):  # also accepts old-style names without ".raw"
 
 
 def active_paths():
+    # REVIEW(active-log): Python-side guard; the zsh functions cannot see
+    # subprocesses such as the pager used by ghostlog.
     """Absolute paths of this session's raw and clean logs, if any."""
     cur = os.environ.get("CURRENT_GHOSTTY_LOG")
     if not cur:
@@ -166,6 +178,7 @@ def active_paths():
 
 
 def is_active(path):
+    # REVIEW(active-log): shared by ghostlog and render.
     """True if `path` is the active session's raw or clean log."""
     if not path:
         return False
@@ -226,11 +239,13 @@ def render(path, cols, write):
 
 
 def open_external(path):
+    # REVIEW(active-log): active logs are opened here instead of in a pager.
     if subprocess.call(["open", "-t", path]) != 0:
         print("Open this file manually: " + path)
 
 
 def render_to_temp(path, cols):
+    # REVIEW(width): render on demand at the current terminal width.
     """Render the raw log to a temp file at the current terminal width."""
     with tempfile.NamedTemporaryFile(
         prefix="ghostty-log-", suffix=".txt", mode="w", encoding="utf-8", delete=False
@@ -240,6 +255,8 @@ def render_to_temp(path, cols):
 
 
 def ghostlog():
+    # REVIEW(active-log, width): hide the active session and re-render raw at
+    # the current terminal width instead of paging the fixed-width clean file.
     active = active_paths()
     logs = sorted(glob.glob(os.path.join(LOG_DIR, "ghostty_*.log")), key=os.path.getmtime, reverse=True)
     logs = [p for p in logs if os.path.realpath(p) not in active][:15]
@@ -272,6 +289,7 @@ if __name__ == "__main__":
     if cmd == "follow" and len(args) == 3:
         follow(args[0], int(args[1]), int(args[2]))
     elif cmd == "render" and args:
+        # REVIEW(active-log): never render the active log to stdout.
         if is_active(args[0]):
             sys.exit("Refusing to render the active session log (feedback loop).")
         render(args[0], int(args[1]) if len(args) > 1 else 200, print)
