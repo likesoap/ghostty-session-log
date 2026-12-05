@@ -8,10 +8,12 @@ copy and a guard that prevents reading the active log in the same session.
 - Every interactive Ghostty window/tab starts a recording automatically.
 - Two files are produced per session:
   - `*.raw.log` — the raw terminal byte stream (source of truth)
-  - `*.clean.txt` — a live, readable rendering produced by a small Python helper
+  - `*.clean.txt` — a live, readable rendering at the session's startup width
+- `ghostlog` re-renders the raw log at the current terminal width, so the
+  wrapping matches the window you are reading in.
 - Reading the active raw or clean log in the same session is blocked to avoid a
   feedback loop.
-- `ghostlog` shows a menu of recent logs and pages their clean copy.
+- `ghostlog` shows a menu of recent logs and pages the selected raw log.
 
 ## Requirements
 
@@ -45,7 +47,7 @@ Then open a new Ghostty window.
 | `~/ghostty-session-log/` | Installed program (`ghostty-session-log.zsh`, `ghostty-log.py`, `vendor/`) |
 | `~/ghostty-logs/` | Session logs (directory mode 700, files mode 600) |
 | `~/ghostty-logs/*.raw.log` | Raw terminal byte stream |
-| `~/ghostty-logs/*.clean.txt` | Live rendered text (best effort) |
+| `~/ghostty-logs/*.clean.txt` | Live rendered text at the session's startup width (best effort); `ghostlog` re-renders raw at the current width |
 | `~/ghostty-logs/*.sha256` | Checksum written when a session ends |
 | `~/ghostty-logs/follower.err` | Python helper errors, if any |
 | `~/.zshrc` | One source block added at the top |
@@ -56,7 +58,9 @@ Logs older than 30 days are deleted automatically when a new session starts.
 ## Usage
 
 - Recording starts by itself; just use the terminal.
-- Run `ghostlog` to pick one of the 15 most recent logs and read its clean copy.
+- Run `ghostlog` to pick one of the 15 most recent logs. It renders the raw log
+  at the current terminal width, so resizing the window before reading gives
+  correctly wrapped text.
   The current session's log is hidden on purpose: paging it in the same session
   would feed the output back into the recording. To read it, use another
   terminal or `open -t <clean.txt>`.

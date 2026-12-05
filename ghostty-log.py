@@ -7,13 +7,15 @@
 
 Known limits (the .raw.log always keeps everything):
   - full-screen programs (vim, less, top) are replaced by one marker line
-  - window resizes during a session can misplace wrapped lines
+  - the live .clean.txt uses the session's startup width; `ghostlog` re-renders
+    the raw log at the current terminal width
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
 import glob
 import hashlib
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -228,12 +230,12 @@ def open_external(path):
         print("Open this file manually: " + path)
 
 
-def snapshot_current(path):
-    """Render the active raw log to a temp file, never to its live clean file."""
+def render_to_temp(path, cols):
+    """Render the raw log to a temp file at the current terminal width."""
     with tempfile.NamedTemporaryFile(
         prefix="ghostty-log-", suffix=".txt", mode="w", encoding="utf-8", delete=False
     ) as out:
-        render(path, 200, lambda line: out.write(line + "\n"))
+        render(path, cols, lambda line: out.write(line + "\n"))
         return out.name
 
 
@@ -251,19 +253,18 @@ def ghostlog():
     except (ValueError, IndexError, EOFError):
         sys.exit("Cancelled.")
 
+    cols = max(shutil.get_terminal_size(fallback=(120, 40)).columns, 20)
+
     if is_active(p):
         # The menu filters it out; keep a second check at the pager boundary.
         # Paging the active log would feed the pager output back into itself.
         print("The current session's log cannot be paged here (feedback loop).")
-        live = base_of(p) + ".clean.txt"
-        open_external(live if os.path.exists(live) else snapshot_current(p))
+        open_external(render_to_temp(p, cols))
         return
 
-    live = base_of(p) + ".clean.txt"
-    if not os.path.exists(live):  # older logs from before clean files
-        with open(live, "w", encoding="utf-8", opener=lambda q, f: os.open(q, f, 0o600)) as out:
-            render(p, 200, lambda line: out.write(line + "\n"))
-    subprocess.call([os.environ.get("PAGER", "less"), live])
+    # Always re-render from the raw log at the current width; .clean.txt is
+    # only the live cache at the session's startup width.
+    subprocess.call([os.environ.get("PAGER", "less"), render_to_temp(p, cols)])
 
 
 if __name__ == "__main__":
