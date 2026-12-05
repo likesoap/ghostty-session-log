@@ -17,6 +17,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))
@@ -115,6 +116,22 @@ def base_of(path):  # also accepts old-style names without ".raw"
     return re.sub(r"(\.raw)?\.log$", "", path)
 
 
+def active_paths():
+    """Absolute paths of this session's raw and clean logs, if any."""
+    cur = os.environ.get("CURRENT_GHOSTTY_LOG")
+    if not cur:
+        return set()
+    cur = os.path.realpath(os.path.expanduser(cur))
+    return {cur, os.path.realpath(base_of(cur) + ".clean.txt")}
+
+
+def is_active(path):
+    """True if `path` is the active session's raw or clean log."""
+    if not path:
+        return False
+    return os.path.realpath(os.path.expanduser(path)) in active_paths()
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -168,10 +185,26 @@ def render(path, cols, write):
     r.close()
 
 
+def open_external(path):
+    if subprocess.call(["open", "-t", path]) != 0:
+        print("Open this file manually: " + path)
+
+
+def snapshot_current(path):
+    """Render the active raw log to a temp file, never to its live clean file."""
+    with tempfile.NamedTemporaryFile(
+        prefix="ghostty-log-", suffix=".txt", mode="w", encoding="utf-8", delete=False
+    ) as out:
+        render(path, 200, lambda line: out.write(line + "\n"))
+        return out.name
+
+
 def ghostlog():
-    logs = sorted(glob.glob(os.path.join(LOG_DIR, "ghostty_*.log")), key=os.path.getmtime, reverse=True)[:15]
+    active = active_paths()
+    logs = sorted(glob.glob(os.path.join(LOG_DIR, "ghostty_*.log")), key=os.path.getmtime, reverse=True)
+    logs = [p for p in logs if os.path.realpath(p) not in active][:15]
     if not logs:
-        sys.exit("No logs found in " + LOG_DIR)
+        sys.exit("No logs found in " + LOG_DIR + " (the current session is excluded)")
     for i, p in enumerate(logs, 1):
         st = os.stat(p)
         print("%2d) %s  %8d B  %s" % (i, time.strftime("%F %T", time.localtime(st.st_mtime)), st.st_size, os.path.basename(p)))
@@ -179,6 +212,15 @@ def ghostlog():
         p = logs[int(input("Open #: ")) - 1]
     except (ValueError, IndexError, EOFError):
         sys.exit("Cancelled.")
+
+    if is_active(p):
+        # The menu filters it out; keep a second check at the pager boundary.
+        # Paging the active log would feed the pager output back into itself.
+        print("The current session's log cannot be paged here (feedback loop).")
+        live = base_of(p) + ".clean.txt"
+        open_external(live if os.path.exists(live) else snapshot_current(p))
+        return
+
     live = base_of(p) + ".clean.txt"
     if not os.path.exists(live):  # older logs from before clean files
         with open(live, "w", encoding="utf-8", opener=lambda q, f: os.open(q, f, 0o600)) as out:
@@ -191,6 +233,8 @@ if __name__ == "__main__":
     if cmd == "follow" and len(args) == 3:
         follow(args[0], int(args[1]), int(args[2]))
     elif cmd == "render" and args:
+        if is_active(args[0]):
+            sys.exit("Refusing to render the active session log (feedback loop).")
         render(args[0], int(args[1]) if len(args) > 1 else 200, print)
     elif cmd == "ghostlog":
         ghostlog()

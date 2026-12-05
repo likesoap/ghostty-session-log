@@ -57,8 +57,13 @@ Logs older than 30 days are deleted automatically when a new session starts.
 
 - Recording starts by itself; just use the terminal.
 - Run `ghostlog` to pick one of the 15 most recent logs and read its clean copy.
+  The current session's log is hidden on purpose: paging it in the same session
+  would feed the output back into the recording. To read it, use another
+  terminal or `open -t <clean.txt>`.
 - Full-screen programs (`vim`, `less`, `top`, `opencode`, …) are not rendered
   into `.clean.txt`; a marker line is written instead. Use the raw log for those.
+- The active-log guard is best-effort and covers direct shell readers; it is
+  not a security boundary. `ghostlog` and `render` also refuse the active log.
 
 ## Uninstall
 
