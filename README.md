@@ -4,7 +4,7 @@ Automatic terminal session recording for **Ghostty + zsh**, with a live cleaned
 copy and a best-effort guard against accidentally reading the active log in the
 same session.
 
-<!-- REVIEW(active-log, alt-recovery, width, token-zle): behavior below changed after the initial import. -->
+<!-- REVIEW(alt-recovery, token-zle, no-viewer): behavior below changed after the initial import. -->
 
 ## What it does
 
@@ -12,15 +12,13 @@ same session.
 - Two files are produced per session:
   - `*.raw.log` — the raw terminal byte stream (source of truth)
   - `*.clean.txt` — a live, readable rendering at the session's startup width
-- `ghostlog` re-renders the raw log at the current terminal width, so the
-  wrapping matches the window you are reading in.
 - Each session filename contains a random token. A ZLE `accept-line` guard
   refuses interactive commands whose typed line mentions the token,
   `CURRENT_GHOSTTY_LOG`, or the log directory. Command-name wrappers add a second
   best-effort layer for post-expansion arguments.
 - This is not a security boundary: scripts, subprocesses, variable indirection,
   and copies can bypass it.
-- `ghostlog` shows a menu of recent logs and pages the selected raw log.
+- Logs are plain files: open `.raw.log` / `.clean.txt` directly, or copy them.
 
 ## Requirements
 
@@ -54,13 +52,13 @@ Then open a new Ghostty window.
 | `~/ghostty-session-log/` | Installed program (`ghostty-session-log.zsh`, `ghostty-log.py`, `vendor/`) |
 | `~/ghostty-logs/` | Session logs (directory mode 755, files mode 644; world-readable) |
 | `~/ghostty-logs/*.raw.log` | Raw terminal byte stream (filename includes a random session token) |
-| `~/ghostty-logs/*.clean.txt` | Live rendered text at the session's startup width (best effort); `ghostlog` re-renders raw at the current width |
+| `~/ghostty-logs/*.clean.txt` | Live rendered text at the session's startup width (best effort) |
 | `~/ghostty-logs/*.sha256` | Checksum written when a session ends |
 | `~/ghostty-logs/follower.err` | Python helper errors, if any |
 | `~/.zshrc` | One source block added at the top |
 | `~/.zshrc.bak-ghostty-*` | Backups created by the installer |
 
-<!-- REVIEW(width): .clean.txt is the live cache; ghostlog re-renders raw at the current width. -->
+<!-- REVIEW(no-viewer): the ghostlog menu and render subcommand were removed. -->
 <!-- REVIEW(permissions): logs are intentionally world-readable (755/644) for sharing. -->
 <!-- REVIEW(retention): automatic 30-day deletion was removed. -->
 
@@ -73,15 +71,12 @@ sensitive data, `chmod 600` it and consider deleting it.
 
 ## Usage
 
-<!-- REVIEW(active-log, alt-recovery, width, token-zle): usage notes for the changed behavior. -->
+<!-- REVIEW(alt-recovery, token-zle, no-viewer): usage notes for the changed behavior. -->
 
 - Recording starts by itself; just use the terminal.
-- Run `ghostlog` to pick one of the 15 most recent logs. It renders the raw log
-  at the current terminal width, so resizing the window before reading gives
-  correctly wrapped text.
-  The current session's log is hidden on purpose: paging it in the same session
-  would feed the output back into the recording. To read it, use another
-  terminal or `open -t <clean.txt>`.
+- Logs live in `~/ghostty-logs`. Open the raw/clean files directly, or copy
+  them elsewhere. To read the active log, use another terminal or
+  `open -t <file>`; do not `cat`/`less` it in the same session.
 - Full-screen programs (`vim`, `less`, `top`, `opencode`, …) are not rendered
   into `.clean.txt`; a marker line is written instead. Use the raw log for those.
 - If a full-screen program dies without restoring the screen (SIGKILL, crash,
@@ -90,10 +85,9 @@ sensitive data, `chmod 600` it and consider deleting it.
   untouched.
 - The active-log guard is best-effort. The ZLE `accept-line` check sees the
   whole typed line, including redirections; shell wrappers cover expanded
-  arguments of common readers. `open` and `ghostlog` are exempt because they do
-  not print the file into the PTY. It is not a security boundary: scripts,
-  subprocesses, variable indirection, and copies can bypass it. `ghostlog` and
-  `render` also refuse the active log.
+  arguments of common readers. `open` is exempt because it does not print the
+  file into the PTY. It is not a security boundary: scripts, subprocesses,
+  variable indirection, and copies can bypass it.
 
 ## Uninstall
 

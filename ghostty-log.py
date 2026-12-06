@@ -1,36 +1,29 @@
 #!/usr/bin/env python3
-# REVIEW(width): the known-limits text below changed with width-aware ghostlog.
-"""Turn a raw `script` terminal capture into clean text, live or in batch.
+# REVIEW(no-viewer): the ghostlog/render viewer was removed; this module now
+# only maintains the live .clean.txt while a session is being recorded.
+"""Turn a raw `script` terminal capture into clean text.
 
   ghostty-log.py follow LOG PID COLS   append clean lines to BASE.clean.txt until PID exits
-  ghostty-log.py render LOG [COLS]     print clean text of a finished log to stdout
-  ghostty-log.py ghostlog              pick a recent log from a numbered menu and page it
 
 Known limits (the .raw.log always keeps everything):
   - full-screen programs (vim, less, top) are replaced by one marker line
-  - the live .clean.txt uses the session's startup width; `ghostlog` re-renders
-    the raw log at the current terminal width
+  - the live .clean.txt uses the session's startup width
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
 
 # REVIEW: Changes made after the initial import are tagged `REVIEW(...)`.
 # Grep for `REVIEW(` to find every touched block.
-import glob
 import hashlib
 import os
 import re
-import shutil  # REVIEW(width)
 import signal
-import subprocess
 import sys
-import tempfile  # REVIEW(active-log)
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))
 import pyte  # noqa: E402
 from wcwidth import wcwidth  # noqa: E402
 
-LOG_DIR = os.path.expanduser("~/ghostty-logs")
 MARK = "[fullscreen program: not recorded here, see raw log]"
 MARK_END = "[fullscreen ended]"  # REVIEW(alt-recovery)
 ALT_RE = re.compile(rb"\x1b\[\?(?:47|1047|1049)([hl])")
@@ -166,25 +159,6 @@ def base_of(path):  # also accepts old-style names without ".raw"
     return re.sub(r"(\.raw)?\.log$", "", path)
 
 
-def active_paths():
-    # REVIEW(active-log): Python-side guard; the zsh functions cannot see
-    # subprocesses such as the pager used by ghostlog.
-    """Absolute paths of this session's raw and clean logs, if any."""
-    cur = os.environ.get("CURRENT_GHOSTTY_LOG")
-    if not cur:
-        return set()
-    cur = os.path.realpath(os.path.expanduser(cur))
-    return {cur, os.path.realpath(base_of(cur) + ".clean.txt")}
-
-
-def is_active(path):
-    # REVIEW(active-log): shared by ghostlog and render.
-    """True if `path` is the active session's raw or clean log."""
-    if not path:
-        return False
-    return os.path.realpath(os.path.expanduser(path)) in active_paths()
-
-
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -232,70 +206,9 @@ def follow(path, pid, cols):
         f.write("%s  %s\n" % (h.hexdigest(), os.path.basename(path)))
 
 
-def render(path, cols, write):
-    r = Renderer(cols, write)
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(65536), b""):
-            r.feed(block)
-    r.close()
-
-
-def open_external(path):
-    # REVIEW(active-log): active logs are opened here instead of in a pager.
-    if subprocess.call(["open", "-t", path]) != 0:
-        print("Open this file manually: " + path)
-
-
-def render_to_temp(path, cols):
-    # REVIEW(width): render on demand at the current terminal width.
-    """Render the raw log to a temp file at the current terminal width."""
-    with tempfile.NamedTemporaryFile(
-        prefix="ghostty-log-", suffix=".txt", mode="w", encoding="utf-8", delete=False
-    ) as out:
-        render(path, cols, lambda line: out.write(line + "\n"))
-        return out.name
-
-
-def ghostlog():
-    # REVIEW(active-log, width): hide the active session and re-render raw at
-    # the current terminal width instead of paging the fixed-width clean file.
-    active = active_paths()
-    logs = sorted(glob.glob(os.path.join(LOG_DIR, "ghostty_*.log")), key=os.path.getmtime, reverse=True)
-    logs = [p for p in logs if os.path.realpath(p) not in active][:15]
-    if not logs:
-        sys.exit("No logs found in " + LOG_DIR + " (the current session is excluded)")
-    for i, p in enumerate(logs, 1):
-        st = os.stat(p)
-        print("%2d) %s  %8d B  %s" % (i, time.strftime("%F %T", time.localtime(st.st_mtime)), st.st_size, os.path.basename(p)))
-    try:
-        p = logs[int(input("Open #: ")) - 1]
-    except (ValueError, IndexError, EOFError):
-        sys.exit("Cancelled.")
-
-    cols = max(shutil.get_terminal_size(fallback=(120, 40)).columns, 20)
-
-    if is_active(p):
-        # The menu filters it out; keep a second check at the pager boundary.
-        # Paging the active log would feed the pager output back into itself.
-        print("The current session's log cannot be paged here (feedback loop).")
-        open_external(render_to_temp(p, cols))
-        return
-
-    # Always re-render from the raw log at the current width; .clean.txt is
-    # only the live cache at the session's startup width.
-    subprocess.call([os.environ.get("PAGER", "less"), render_to_temp(p, cols)])
-
-
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     if cmd == "follow" and len(args) == 3:
         follow(args[0], int(args[1]), int(args[2]))
-    elif cmd == "render" and args:
-        # REVIEW(active-log): never render the active log to stdout.
-        if is_active(args[0]):
-            sys.exit("Refusing to render the active session log (feedback loop).")
-        render(args[0], int(args[1]) if len(args) > 1 else 200, print)
-    elif cmd == "ghostlog":
-        ghostlog()
     else:
         sys.exit(__doc__)

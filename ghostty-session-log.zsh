@@ -65,9 +65,8 @@ if [[ -n "$UNDER_LOGGING" && -o interactive ]]; then
         log_dir=${(L)log_dir}
 
         # `open -t` is the recommended external viewer; it does not print the
-        # file into this PTY, so allow it. `ghostlog` is the built-in menu.
-        if [[ $buf == open || $buf == open[[:space:]]* ||
-              $buf == ghostlog || $buf == ghostlog[[:space:]]* ]]; then
+        # file into this PTY, so allow it. There is no built-in log menu.
+        if [[ $buf == open || $buf == open[[:space:]]* ]]; then
             _gsl_accept_line_finish
             return
         fi
@@ -127,5 +126,4 @@ if [[ -n "$CURRENT_GHOSTTY_LOG" ]]; then
     unset _c
 fi
 
-# --- Pick a recent log and page its clean copy ---
-function ghostlog() { python3 "$_GSL_DIR/ghostty-log.py" ghostlog; }
+# REVIEW(no-viewer): the ghostlog menu was removed; open log files directly.
