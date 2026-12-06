@@ -14,10 +14,10 @@ if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
     find "$LOG_DIR" -maxdepth 1 -type f \( -name 'ghostty_*' -o -name 'follower.err' \) \
         -exec chmod 644 {} \; 2>/dev/null
     export UNDER_LOGGING=1
-    # REVIEW(token-zle): a random token in the filename is a cheap fingerprint
-    # for the ZLE guard below; it is not a secret and not a permission control.
-    CURRENT_GHOSTTY_TOKEN=$(uuidgen 2>/dev/null | tr -d '-')
-    [[ -n "$CURRENT_GHOSTTY_TOKEN" ]] || CURRENT_GHOSTTY_TOKEN="$(date +%s)${RANDOM}${RANDOM}"
+    # REVIEW(token-zle): a short random token in the filename is a cheap
+    # fingerprint for the ZLE guard below; it is not a secret or permission.
+    CURRENT_GHOSTTY_TOKEN=$(uuidgen 2>/dev/null | tr -d '-' | cut -c1-8 | tr 'A-F' 'a-f')
+    [[ -n "$CURRENT_GHOSTTY_TOKEN" ]] || CURRENT_GHOSTTY_TOKEN="$(printf '%08x' "$RANDOM")"
     export CURRENT_GHOSTTY_TOKEN
     export CURRENT_GHOSTTY_LOG="$LOG_DIR/ghostty_$(date +%Y%m%d_%H%M%S)_$$_${CURRENT_GHOSTTY_TOKEN}.raw.log"
     # REVIEW(retention): no automatic age-based deletion. Logs are kept until
@@ -61,8 +61,6 @@ if [[ -n "$UNDER_LOGGING" && -o interactive ]]; then
     _gsl_accept_line() {
         local buf=${(L)BUFFER}  # macOS filesystems are often case-insensitive
         local token=${(L)CURRENT_GHOSTTY_TOKEN}
-        local log_dir=${CURRENT_GHOSTTY_LOG:A:h}
-        log_dir=${(L)log_dir}
 
         # `open -t` is the recommended external viewer; it does not print the
         # file into this PTY, so allow it. There is no built-in log menu.
@@ -71,11 +69,11 @@ if [[ -n "$UNDER_LOGGING" && -o interactive ]]; then
             return
         fi
 
+        # Only the ACTIVE log is blocked. Past logs have different tokens and
+        # remain readable; the shell wrappers below also compare exact paths.
         if [[ ( -n "$token" && $buf == *"$token"* ) ||
               $buf == *"current_ghostty_token"* ||
-              $buf == *"current_ghostty_log"* ||
-              ( -n "$log_dir" && $buf == *"$log_dir"* ) ||
-              $buf == *'ghostty-logs'* ]]; then
+              $buf == *"current_ghostty_log"* ]]; then
             zle -M "Blocked: references the active session log (feedback loop)"
             return
         fi
@@ -108,9 +106,9 @@ fi
 function _safe_log_check() {
     local cmd="$1" arg live="${CURRENT_GHOSTTY_LOG%.raw.log}.clean.txt"; shift
     for arg in "$@"; do
-        # :A resolves relative paths and symlinks; the directory test catches `grep -r dir`
+        # :A resolves relative paths and symlinks; the directory test catches `grep -r dir` / `rg dir`
         if [[ "${arg:A}" == "${CURRENT_GHOSTTY_LOG:A}" || "${arg:A}" == "${live:A}" ||
-              ( "$cmd" == grep && -d "$arg" && "${CURRENT_GHOSTTY_LOG:A}" == "${arg:A}"/* ) ]]; then
+              ( ( "$cmd" == grep || "$cmd" == rg ) && -d "$arg" && "${CURRENT_GHOSTTY_LOG:A}" == "${arg:A}"/* ) ]]; then
             print -u2 -P '%F{red}[Blocked] Refusing to read the active log in this session (feedback loop).%f'
             return 1
         fi
@@ -119,7 +117,7 @@ function _safe_log_check() {
 }
 
 if [[ -n "$CURRENT_GHOSTTY_LOG" ]]; then
-    for _c in cat less more head tail grep bat vi vim nvim; do
+    for _c in cat less more head tail grep rg sed awk bat vi vim nvim; do
         # Skip names the user aliased (e.g. cat='bat -P'): the alias target is guarded instead.
         (( $+aliases[$_c] )) || eval "function $_c() { _safe_log_check $_c \"\$@\"; }"
     done

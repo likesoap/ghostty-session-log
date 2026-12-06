@@ -12,10 +12,11 @@ same session.
 - Two files are produced per session:
   - `*.raw.log` — the raw terminal byte stream (source of truth)
   - `*.clean.txt` — a live, readable rendering at the session's startup width
-- Each session filename contains a random token. A ZLE `accept-line` guard
-  refuses interactive commands whose typed line mentions the token,
-  `CURRENT_GHOSTTY_LOG`, or the log directory. Command-name wrappers add a second
-  best-effort layer for post-expansion arguments.
+- Each session filename contains a short random token. A ZLE `accept-line`
+  guard refuses interactive commands whose typed line mentions the active
+  token or `CURRENT_GHOSTTY_LOG`. Past sessions have different tokens and stay
+  readable. Command-name wrappers add a second best-effort layer for
+  post-expansion arguments.
 - This is not a security boundary: scripts, subprocesses, variable indirection,
   and copies can bypass it.
 - Logs are plain files: open `.raw.log` / `.clean.txt` directly, or copy them.
@@ -83,11 +84,12 @@ sensitive data, `chmod 600` it and consider deleting it.
   `reset`), the next shell prompt ends the marker block. The zsh hook emits an
   `OSC 133;A` prompt marker for this; the clean copy resumes and the raw log is
   untouched.
-- The active-log guard is best-effort. The ZLE `accept-line` check sees the
-  whole typed line, including redirections; shell wrappers cover expanded
-  arguments of common readers. `open` is exempt because it does not print the
-  file into the PTY. It is not a security boundary: scripts, subprocesses,
-  variable indirection, and copies can bypass it.
+- The active-log guard is best-effort and targets the active log only; past
+  logs remain readable. The ZLE `accept-line` check sees the whole typed line,
+  including redirections; shell wrappers cover expanded arguments of common
+  readers. `open` is exempt because it does not print the file into the PTY.
+  It is not a security boundary: scripts, subprocesses, variable indirection,
+  and copies can bypass it.
 
 ## Uninstall
 
