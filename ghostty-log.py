@@ -52,6 +52,12 @@ class Screen(pyte.Screen):
         self.done = 0
         self.started = False
 
+    def set_margins(self, *args, private=False, **kwargs):
+        # `CSI ? Pm r` (restore private modes) is dispatched here with private=True
+        # and pyte's own set_margins rejects it; it has no effect on the text we keep.
+        if not private:
+            super().set_margins(*args, **kwargs)
+
     def text(self, y):
         row, chars, skip = self.buffer[y], [], False
         for x in range(self.columns):
@@ -128,6 +134,16 @@ class Renderer:
             pos = m.end()
         self._chunk(data[pos:])
 
+    def feed_safe(self, data):
+        # An unknown sequence must not kill the follower: note it in the clean file and go on.
+        try:
+            self.feed(data)
+        except Exception as e:
+            # pyte's parser is a generator that is dead after an exception, so start a fresh one.
+            self.stream = pyte.ByteStream(self.screen)
+            self.carry = b""
+            self.write("[renderer error: %s: %s]" % (type(e).__name__, e))
+
     def _chunk(self, data):
         if not data:
             return
@@ -185,12 +201,12 @@ def follow(path, pid, cols):
         while True:
             data = f.read(65536)
             if data:
-                r.feed(data)
+                r.feed_safe(data)
                 r.tick(False)
                 last = time.monotonic()
                 continue
             if not alive(pid):
-                r.feed(f.read())
+                r.feed_safe(f.read())
                 break
             if time.monotonic() - last > 0.5:
                 r.tick(True)
