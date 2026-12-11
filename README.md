@@ -5,7 +5,7 @@ Records every interactive Ghostty (zsh) session. Two single-purpose modules:
 | Module | Only job |
 | --- | --- |
 | `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>_<token>.raw.log`, and stop the current session from reading its own logs (raw and text). |
-| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy next to it: `…_<token>.live.txt` while the session runs, renamed to `…_<token>.txt` when it ends. Never modifies the raw log. |
+| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<token>.txt` next to it, live while the session runs. Never modifies the raw log. |
 
 The random token is in every file name of a session; the guard matches on it.
 Past sessions have other tokens and stay readable.
@@ -36,14 +36,14 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   the daemon was stopped, are rendered as soon as it looks again.
 - The daemon sleeps in kqueue: it wakes only when a session writes, a session's
   process exits or a file appears in `~/ghostty-logs`, so idle sessions cost no CPU.
-- While a session runs (or while the daemon catches up), its text is in
-  `….live.txt`. When it is done, the file is renamed to `….txt` and tagged with
-  an extended attribute (`xattr -l file` shows `com.ghostty-session-log.done`)
-  holding the raw log's size and modification time.
-- A tagged `.txt` is never rewritten, so you can edit it. An untagged `.txt` is
-  also left alone: editors that save by replacing the file drop the tag, so an
-  untagged `.txt` means you edited it. A leftover `.live.txt` (daemon stopped
-  mid-render) is rendered again from the start.
+- Each `.txt` carries its state in an extended attribute (`xattr -l file`
+  shows `com.ghostty-session-log.done`): `rendering` while it is written, then
+  the raw log's size and modification time once the session has ended.
+- A `.txt` marked done is never rewritten, so you can edit it. An untagged
+  `.txt` is also left alone: editors that save by replacing the file drop the
+  tag, so an untagged `.txt` means you edited it. A `.txt` still marked
+  `rendering` (daemon stopped mid-render) is rendered again from the start.
+  To have a `.txt` regenerated, delete it.
 - The session's width is in `…_<token>.cols`; logs without it use 200 columns.
 
 ```sh

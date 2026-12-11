@@ -4,11 +4,11 @@
   ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
 One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log is a job: it is
-replayed from byte 0 into BASE.live.txt and followed while the session's pid lives. When the pid is gone the file is
-renamed to BASE.txt and tagged with an xattr holding the raw log's size and mtime. So:
-  - BASE.txt with a matching tag: done, never touched again (editing the .txt is safe)
-  - BASE.live.txt: in progress, or the daemon died mid-render: rendered again from byte 0
-  - BASE.txt without a tag: edited by you (an atomic save drops xattrs): left alone
+replayed from byte 0 into BASE.txt and followed while the session's pid lives. The xattr
+com.ghostty-session-log.done on BASE.txt holds its state:
+  - "rendering": being written, or the daemon died mid-render: rendered again from byte 0
+  - "<raw size> <raw mtime_ns>" matching the raw log: done, never touched again (editing is safe)
+  - no tag on a non-empty .txt: an editor replaced it (atomic saves drop xattrs): yours, left alone
 Sessions that start and end between two scans, or while the daemon was down, are rendered the
 next time it looks. Width comes from BASE.cols (one number), else 200.
 
@@ -289,6 +289,9 @@ _libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ct
 _libc.getxattr.restype = ctypes.c_ssize_t
 _libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
 _libc.setxattr.restype = ctypes.c_int
+_libc.fsetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+_libc.fsetxattr.restype = ctypes.c_int
+RENDERING = "rendering"
 
 
 def get_tag(path):
@@ -297,11 +300,16 @@ def get_tag(path):
     return buf.raw[:n].decode() if n >= 0 else None  # None: no tag (ENOATTR) or no file
 
 
-def set_tag(path, value):
+def set_tag(target, value):
+    """Tag a path, or an open fd (the file we are writing, even if someone renamed it meanwhile)."""
     data = value.encode()
-    if _libc.setxattr(os.fsencode(path), DONE_ATTR, data, len(data), 0, 0) != 0:
+    if isinstance(target, int):
+        rc = _libc.fsetxattr(target, DONE_ATTR, data, len(data), 0, 0)
+    else:
+        rc = _libc.setxattr(os.fsencode(target), DONE_ATTR, data, len(data), 0, 0)
+    if rc != 0:
         e = ctypes.get_errno()
-        raise OSError(e, os.strerror(e), path)
+        raise OSError(e, os.strerror(e), str(target))
 
 
 def stamp(path):
@@ -311,26 +319,29 @@ def stamp(path):
 
 def complete(path):
     """True when the session needs no rendering (see module docstring)."""
-    pid = pid_of(path)
-    if pid and alive(pid):
-        return False
     txt = base_of(path) + ".txt"
+    if os.path.exists(base_of(path) + ".live.txt"):
+        return False  # left by the previous version while it rendered: ours, redo
     if not os.path.exists(txt):
         return False
     tag = get_tag(txt)
     if tag is not None:
-        return tag == stamp(path)  # a mismatch means the raw log grew after rendering: render again
-    if os.stat(txt).st_mtime_ns == os.stat(path).st_mtime_ns:
-        set_tag(txt, stamp(path))  # marked complete by the previous version (mtime copy): adopt it
+        return tag == stamp(path)  # "rendering", or the raw log grew after it was done: render again
+    st = os.stat(txt)
+    if st.st_size == 0:
+        return False  # created but not tagged yet when the daemon stopped
+    pid = pid_of(path)
+    if st.st_mtime_ns == os.stat(path).st_mtime_ns and not (pid and alive(pid)):
+        set_tag(txt, stamp(path))  # marked complete by an older version (mtime copy): adopt it
     return True  # untagged .txt was edited by the user: keep it
 
 
 class Session:
-    """One raw log rendered into BASE.live.txt, renamed to BASE.txt when done. Always starts at byte 0."""
+    """One raw log rendered into BASE.txt, tagged "rendering" until done. Always starts at byte 0."""
 
     def __init__(self, path, kq):
         self.path, self.pid = path, pid_of(path)
-        self.txt, self.live = base_of(path) + ".txt", base_of(path) + ".live.txt"
+        self.txt = base_of(path) + ".txt"
         self.f = open(path, "rb")
         # Watch before the first read: a write that lands after our last read is still reported.
         kq.control([select.kevent(self.f.fileno(), select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
@@ -342,7 +353,19 @@ class Session:
                                           select.KQ_NOTE_EXIT)], 0)
             except OSError:  # ESRCH: the session already ended
                 self.exited = True
-        self.out = open(self.live, "w", encoding="utf-8")
+        # Tag before truncating, so a .txt that is ours is never untagged (untagged = the user's).
+        fd = os.open(self.txt, os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            set_tag(fd, RENDERING)
+            os.ftruncate(fd, 0)
+        except OSError:
+            os.close(fd)
+            raise
+        self.out = os.fdopen(fd, "w", encoding="utf-8")
+        try:
+            os.remove(base_of(path) + ".live.txt")  # left by the previous version
+        except FileNotFoundError:
+            pass
         self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
         self.last, self.pending = time.monotonic(), False
         self.recheck, self.trusted = 0.0, False
@@ -383,12 +406,9 @@ class Session:
             return False, False
         self.r.feed_safe(self.f.read())  # the pid is gone: take what was written since the last read
         self.r.close()
+        self.out.flush()
+        set_tag(self.out.fileno(), stamp(self.path))  # via the fd: if an editor replaced the path, its file stays untagged
         self.close()
-        try:
-            set_tag(self.live, stamp(self.path))
-        except OSError:  # filesystem without xattrs: the .txt is still written, it just counts as user-edited
-            traceback.print_exc()
-        os.replace(self.live, self.txt)  # the tag moves with the file
         return True, False
 
     def close(self):
