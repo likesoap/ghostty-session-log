@@ -3,9 +3,9 @@
 
   ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
-One process (a launchd agent, see install.sh) serves all sessions. Each *.raw.log is a job: it is
+One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log is a job: it is
 replayed from byte 0 into BASE.txt and followed while the session's pid lives. A session is finished when its pid is gone
-and BASE.txt is at least as new as the raw log (the daemon touches it on completion), so
+and BASE.txt carries exactly the raw log's mtime (set on completion; a .txt being written has the current time), so
 sessions that start and end between two scans, and sessions that ended while the daemon was
 down, are rendered the next time it looks. Width comes from BASE.cols (one number), else 200.
 
@@ -18,6 +18,7 @@ Only reads the raw log; never modifies it. Known limits:
 
 import os
 import re
+import select
 import subprocess
 import sys
 import time
@@ -246,8 +247,8 @@ def alive(pid):
     return True
 
 
-POLL = 0.1          # seconds to sleep when no session had new data
-SCAN = 0.5          # seconds between directory scans
+RESCAN = 60         # safety directory rescan; new files normally arrive as a kqueue event
+IDLE_FLUSH = 0.5    # silence after output before the line being edited is written too
 CHUNK = 65536       # bytes read per session per turn, so one busy session cannot starve the rest
 IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
 DEFAULT_COLS = 200  # used when BASE.cols is missing
@@ -282,7 +283,7 @@ def complete(path):
     if pid and alive(pid):
         return False
     try:
-        return os.stat(base_of(path) + ".txt").st_mtime >= os.stat(path).st_mtime
+        return os.stat(base_of(path) + ".txt").st_mtime_ns == os.stat(path).st_mtime_ns
     except OSError:
         return False
 
@@ -290,21 +291,42 @@ def complete(path):
 class Session:
     """One raw log rendered into BASE.txt. Always starts at byte 0, so a restart just redoes it."""
 
-    def __init__(self, path):
-        self.pid, self.txt = pid_of(path), base_of(path) + ".txt"
+    def __init__(self, path, kq):
+        self.path, self.pid, self.txt = path, pid_of(path), base_of(path) + ".txt"
         self.f = open(path, "rb")
+        # Watch before the first read: a write that lands after our last read is still reported.
+        kq.control([select.kevent(self.f.fileno(), select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                  select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)], 0)
+        self.exited = not self.pid
+        if self.pid:
+            try:
+                kq.control([select.kevent(self.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                          select.KQ_NOTE_EXIT)], 0)
+            except OSError:  # ESRCH: the session already ended
+                self.exited = True
         self.out = open(self.txt, "w", encoding="utf-8")
         self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
-        self.last, self.recheck, self.is_script = time.monotonic(), 0.0, True
+        self.last, self.pending = time.monotonic(), False
+        self.recheck, self.trusted = 0.0, False
 
     def running(self, now):
-        if not (self.pid and alive(self.pid)):
+        if self.exited or not alive(self.pid):
             return False
-        if now - self.last < IDLE_DONE:  # also covers the moment before the shell exec()s script
+        if self.trusted or now - self.last < IDLE_DONE:  # also covers the moment before the shell exec()s script
             return True
-        if now >= self.recheck:  # ps is slow: ask at most once a minute
-            self.is_script, self.recheck = is_script(self.pid), now + 60
-        return self.is_script
+        # Silent this long: the pid may belong to another process now (the session ended while we were down).
+        # Once it is seen as `script`, the NOTE_EXIT watch is on the right process and reports its end.
+        if now >= self.recheck:
+            self.trusted, self.recheck = is_script(self.pid), now + 60
+        return self.trusted
+
+    def deadline(self):
+        """When this session needs a step even if no event arrives."""
+        if self.pending:
+            return self.last + IDLE_FLUSH
+        if self.trusted:
+            return float("inf")
+        return max(self.last + IDLE_DONE, self.recheck)
 
     def step(self):
         """Render one chunk. Returns (finished, got_data)."""
@@ -313,31 +335,60 @@ class Session:
             self.r.feed_safe(data)
             self.r.tick(False)
             self.out.flush()  # tail -f / editors see it per chunk
-            self.last = now
+            self.last, self.pending = now, True
             return False, True
         if self.running(now):
-            if now - self.last > 0.5:
+            if self.pending and now - self.last >= IDLE_FLUSH:
                 self.r.tick(True)
                 self.out.flush()
+                self.pending = False
             return False, False
         self.r.feed_safe(self.f.read())  # the pid is gone: take what was written since the last read
         self.r.close()
         self.close()
-        os.utime(self.txt)  # mark complete: text is now newer than the raw log
+        st = os.stat(self.path)  # mark complete: same mtime as the raw log, to the nanosecond
+        os.utime(self.txt, ns=(st.st_atime_ns, st.st_mtime_ns))
         return True, False
 
     def close(self):
-        self.f.close()
+        self.f.close()  # closing the fd also removes its kqueue watch
         self.out.close()
 
 
+class DirWatch:
+    """kqueue watch on the log directory: files created, removed or renamed in it."""
+
+    def __init__(self, kq, path):
+        self.kq, self.path, self.fd = kq, path, None
+
+    def open(self):
+        self.close()
+        try:
+            os.makedirs(self.path, exist_ok=True)
+            self.fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_EVTONLY", 0x8000))
+            self.kq.control([select.kevent(self.fd, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                           select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)], 0)
+        except OSError:  # retried on the next rescan
+            traceback.print_exc()
+            self.close()
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
 def daemon(log_dir, once=False):
-    os.makedirs(log_dir, exist_ok=True)  # launchd may start us before the first session
-    sessions, skip, next_scan = {}, set(), 0.0
+    """Sleep in kqueue until a session writes, a session's process exits or a file appears in log_dir."""
+    kq = select.kqueue()
+    watch = DirWatch(kq, log_dir)
+    sessions, skip, rescan_at = {}, set(), 0.0
     while True:
         now = time.monotonic()
-        if now >= next_scan:
-            next_scan = now + SCAN
+        if now >= rescan_at:
+            rescan_at = now + RESCAN
+            if watch.fd is None:
+                watch.open()
             try:
                 names = os.listdir(log_dir)
             except OSError:  # directory removed under us: retry on the next scan
@@ -350,7 +401,7 @@ def daemon(log_dir, once=False):
                     if complete(path):
                         skip.add(name)
                     else:
-                        sessions[name] = Session(path)
+                        sessions[name] = Session(path, kq)
                 except OSError:
                     traceback.print_exc()
                     skip.add(name)
@@ -368,8 +419,18 @@ def daemon(log_dir, once=False):
                 skip.add(name)
         if once and not sessions:
             return
-        if not busy:
-            time.sleep(POLL)
+        # Data was read: loop again at once, a chunk may have been left. Otherwise block until the next event.
+        wake = min([rescan_at] + [s.deadline() for s in sessions.values()])
+        timeout = 0 if busy else max(0.0, wake - time.monotonic())
+        for ev in kq.control(None, 64, timeout):
+            if ev.filter == select.KQ_FILTER_VNODE and ev.ident == watch.fd:
+                rescan_at = 0.0
+                if ev.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                    watch.close()  # reopened (and recreated) by the rescan
+            elif ev.filter == select.KQ_FILTER_PROC:
+                for s in sessions.values():
+                    if s.pid == ev.ident:
+                        s.exited = True
 
 
 if __name__ == "__main__":
