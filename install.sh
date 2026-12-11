@@ -169,7 +169,7 @@ install_agent() {
 PLISTEOF
     plutil -lint "$PLIST" >/dev/null || die "generated $PLIST is invalid."
 
-    # Per-session followers of the previous version would write the same .txt files; the daemon replays from byte 0.
+    # Per-session followers of the previous version would write .txt files too; the daemon replays from byte 0.
     pkill -f 'ghostty-log.py follow' 2>/dev/null || :
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
     if launchctl bootstrap "$GUI" "$PLIST"; then
@@ -210,7 +210,7 @@ if [ "$MODE" = install ]; then
     say ""
     say "Done. Open a new Ghostty window to start recording."
     say "  raw logs:   $LOG_DIR/*.raw.log"
-    say "  text logs:  $LOG_DIR/*.txt   (written by the daemon; errors in $LOG_DIR/daemon.err)"
+    say "  text logs:  $LOG_DIR/*.live.txt while a session runs, *.txt when it ends (errors: $LOG_DIR/daemon.err)"
     say "  uninstall:  $TARGET_DIR/install.sh --uninstall"
 else
     remove_agent

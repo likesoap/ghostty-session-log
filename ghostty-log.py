@@ -4,10 +4,13 @@
   ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
 One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log is a job: it is
-replayed from byte 0 into BASE.txt and followed while the session's pid lives. A session is finished when its pid is gone
-and BASE.txt carries exactly the raw log's mtime (set on completion; a .txt being written has the current time), so
-sessions that start and end between two scans, and sessions that ended while the daemon was
-down, are rendered the next time it looks. Width comes from BASE.cols (one number), else 200.
+replayed from byte 0 into BASE.live.txt and followed while the session's pid lives. When the pid is gone the file is
+renamed to BASE.txt and tagged with an xattr holding the raw log's size and mtime. So:
+  - BASE.txt with a matching tag: done, never touched again (editing the .txt is safe)
+  - BASE.live.txt: in progress, or the daemon died mid-render: rendered again from byte 0
+  - BASE.txt without a tag: edited by you (an atomic save drops xattrs): left alone
+Sessions that start and end between two scans, or while the daemon was down, are rendered the
+next time it looks. Width comes from BASE.cols (one number), else 200.
 
 Only reads the raw log; never modifies it. Known limits:
   - full-screen programs (vim, less, top) become one marker line; see the raw log
@@ -16,6 +19,8 @@ Only reads the raw log; never modifies it. Known limits:
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
 
+import ctypes
+import ctypes.util
 import os
 import re
 import select
@@ -277,22 +282,55 @@ def is_script(pid):
     return os.path.basename(out.strip()) == "script"
 
 
+# macOS xattr calls (Python's os.*xattr functions are Linux-only).
+DONE_ATTR = b"com.ghostty-session-log.done"
+_libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+_libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+_libc.getxattr.restype = ctypes.c_ssize_t
+_libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+_libc.setxattr.restype = ctypes.c_int
+
+
+def get_tag(path):
+    buf = ctypes.create_string_buffer(128)
+    n = _libc.getxattr(os.fsencode(path), DONE_ATTR, buf, len(buf), 0, 0)
+    return buf.raw[:n].decode() if n >= 0 else None  # None: no tag (ENOATTR) or no file
+
+
+def set_tag(path, value):
+    data = value.encode()
+    if _libc.setxattr(os.fsencode(path), DONE_ATTR, data, len(data), 0, 0) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e), path)
+
+
+def stamp(path):
+    st = os.stat(path)
+    return "%d %d" % (st.st_size, st.st_mtime_ns)
+
+
 def complete(path):
-    """Session is over and its text was fully rendered (see module docstring)."""
+    """True when the session needs no rendering (see module docstring)."""
     pid = pid_of(path)
     if pid and alive(pid):
         return False
-    try:
-        return os.stat(base_of(path) + ".txt").st_mtime_ns == os.stat(path).st_mtime_ns
-    except OSError:
+    txt = base_of(path) + ".txt"
+    if not os.path.exists(txt):
         return False
+    tag = get_tag(txt)
+    if tag is not None:
+        return tag == stamp(path)  # a mismatch means the raw log grew after rendering: render again
+    if os.stat(txt).st_mtime_ns == os.stat(path).st_mtime_ns:
+        set_tag(txt, stamp(path))  # marked complete by the previous version (mtime copy): adopt it
+    return True  # untagged .txt was edited by the user: keep it
 
 
 class Session:
-    """One raw log rendered into BASE.txt. Always starts at byte 0, so a restart just redoes it."""
+    """One raw log rendered into BASE.live.txt, renamed to BASE.txt when done. Always starts at byte 0."""
 
     def __init__(self, path, kq):
-        self.path, self.pid, self.txt = path, pid_of(path), base_of(path) + ".txt"
+        self.path, self.pid = path, pid_of(path)
+        self.txt, self.live = base_of(path) + ".txt", base_of(path) + ".live.txt"
         self.f = open(path, "rb")
         # Watch before the first read: a write that lands after our last read is still reported.
         kq.control([select.kevent(self.f.fileno(), select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
@@ -304,7 +342,7 @@ class Session:
                                           select.KQ_NOTE_EXIT)], 0)
             except OSError:  # ESRCH: the session already ended
                 self.exited = True
-        self.out = open(self.txt, "w", encoding="utf-8")
+        self.out = open(self.live, "w", encoding="utf-8")
         self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
         self.last, self.pending = time.monotonic(), False
         self.recheck, self.trusted = 0.0, False
@@ -346,8 +384,11 @@ class Session:
         self.r.feed_safe(self.f.read())  # the pid is gone: take what was written since the last read
         self.r.close()
         self.close()
-        st = os.stat(self.path)  # mark complete: same mtime as the raw log, to the nanosecond
-        os.utime(self.txt, ns=(st.st_atime_ns, st.st_mtime_ns))
+        try:
+            set_tag(self.live, stamp(self.path))
+        except OSError:  # filesystem without xattrs: the .txt is still written, it just counts as user-edited
+            traceback.print_exc()
+        os.replace(self.live, self.txt)  # the tag moves with the file
         return True, False
 
     def close(self):

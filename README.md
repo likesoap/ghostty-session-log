@@ -5,7 +5,7 @@ Records every interactive Ghostty (zsh) session. Two single-purpose modules:
 | Module | Only job |
 | --- | --- |
 | `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>_<token>.raw.log`, and stop the current session from reading its own logs (raw and text). |
-| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<token>.txt` next to it. Never modifies the raw log. |
+| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy next to it: `…_<token>.live.txt` while the session runs, renamed to `…_<token>.txt` when it ends. Never modifies the raw log. |
 
 The random token is in every file name of a session; the guard matches on it.
 Past sessions have other tokens and stay readable.
@@ -36,9 +36,14 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   the daemon was stopped, are rendered as soon as it looks again.
 - The daemon sleeps in kqueue: it wakes only when a session writes, a session's
   process exits or a file appears in `~/ghostty-logs`, so idle sessions cost no CPU.
-- A session is done when its process is gone and its `.txt` has exactly the raw
-  log's modification time (set when rendering finishes). After a restart,
-  unfinished sessions are rendered again from the start.
+- While a session runs (or while the daemon catches up), its text is in
+  `….live.txt`. When it is done, the file is renamed to `….txt` and tagged with
+  an extended attribute (`xattr -l file` shows `com.ghostty-session-log.done`)
+  holding the raw log's size and modification time.
+- A tagged `.txt` is never rewritten, so you can edit it. An untagged `.txt` is
+  also left alone: editors that save by replacing the file drop the tag, so an
+  untagged `.txt` means you edited it. A leftover `.live.txt` (daemon stopped
+  mid-render) is rendered again from the start.
 - The session's width is in `…_<token>.cols`; logs without it use 200 columns.
 
 ```sh
@@ -48,7 +53,7 @@ launchctl kickstart -k gui/$(id -u)/com.ghostty-session-log.daemon   # restart
 
 ## Notes
 
-- Full-screen programs (`vim`, `less`, `top`, …) appear in the `.txt` as one
+- Full-screen programs (`vim`, `less`, `top`, …) appear in the text as one
   marker line; use the raw log for them. If such a program is killed without
   restoring the screen, the rest of that session is missing from the `.txt`.
 - The `.txt` uses the session's startup width (resizing a window does not reach
