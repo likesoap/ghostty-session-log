@@ -407,7 +407,8 @@ class Session:
         self.r.feed_safe(self.f.read())  # the pid is gone: take what was written since the last read
         self.r.close()
         self.out.flush()
-        set_tag(self.out.fileno(), stamp(self.path))  # via the fd: if an editor replaced the path, its file stays untagged
+        # Both via fds: an editor that replaced the .txt stays untagged; a deleted raw log still has a stamp.
+        set_tag(self.out.fileno(), stamp(self.f.fileno()))
         self.close()
         return True, False
 
