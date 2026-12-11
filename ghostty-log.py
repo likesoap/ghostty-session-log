@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Read-only renderer: turn raw `script` captures into plain text.
 
-  ghostty-log.py follow RAW_LOG PID COLS   append text to RAW_LOG's sibling .txt until PID exits
-  ghostty-log.py daemon [--once] [LOG_DIR] render every session in LOG_DIR with one process
+  ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
-The daemon treats each *.raw.log as a job: it replays the log from byte 0 into BASE.txt
-and keeps following while the session's pid lives. A session is finished when its pid is gone
+One process (a launchd agent, see install.sh) serves all sessions. Each *.raw.log is a job: it is
+replayed from byte 0 into BASE.txt and followed while the session's pid lives. A session is finished when its pid is gone
 and BASE.txt is at least as new as the raw log (the daemon touches it on completion), so
 sessions that start and end between two scans, and sessions that ended while the daemon was
 down, are rendered the next time it looks. Width comes from BASE.cols (one number), else 200.
@@ -19,7 +18,6 @@ Only reads the raw log; never modifies it. Known limits:
 
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -212,7 +210,7 @@ class Renderer:
         self._chunk(data[pos:])
 
     def feed_safe(self, data):
-        # An unknown sequence must not kill the follower: note it in the text file and go on.
+        # An unknown sequence must not kill the daemon: note it in the text file and go on.
         try:
             self.feed(data)
         except Exception as e:
@@ -246,34 +244,6 @@ def alive(pid):
     except PermissionError:
         pass
     return True
-
-
-def follow(path, pid, cols):
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # survive the terminal closing
-    out = open(re.sub(r"\.raw\.log$", "", path) + ".txt", "a", encoding="utf-8")
-
-    def write(line):
-        out.write(line + "\n")
-        out.flush()  # tail -f sees it immediately
-
-    r = Renderer(cols, write)
-    with open(path, "rb") as f:
-        last = time.monotonic()
-        while True:
-            data = f.read(65536)
-            if data:
-                r.feed_safe(data)
-                r.tick(False)
-                last = time.monotonic()
-                continue
-            if not alive(pid):
-                r.feed_safe(f.read())
-                break
-            if time.monotonic() - last > 0.5:
-                r.tick(True)
-            time.sleep(0.1)
-    r.close()
-    out.close()
 
 
 POLL = 0.1          # seconds to sleep when no session had new data
@@ -362,12 +332,17 @@ class Session:
 
 
 def daemon(log_dir, once=False):
+    os.makedirs(log_dir, exist_ok=True)  # launchd may start us before the first session
     sessions, skip, next_scan = {}, set(), 0.0
     while True:
         now = time.monotonic()
         if now >= next_scan:
             next_scan = now + SCAN
-            for name in os.listdir(log_dir):
+            try:
+                names = os.listdir(log_dir)
+            except OSError:  # directory removed under us: retry on the next scan
+                names = []
+            for name in names:
                 if not name.endswith(".raw.log") or name in sessions or name in skip:
                     continue
                 path = os.path.join(log_dir, name)
@@ -399,9 +374,7 @@ def daemon(log_dir, once=False):
 
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
-    if cmd == "follow" and len(args) == 3:
-        follow(args[0], int(args[1]), int(args[2]))
-    elif cmd == "daemon" and len(args) <= 2 and all(a == "--once" or not a.startswith("-") for a in args):
+    if cmd == "daemon" and len(args) <= 2 and all(a == "--once" or not a.startswith("-") for a in args):
         daemon(os.path.expanduser(next((a for a in args if a != "--once"), "~/ghostty-logs")), "--once" in args)
     else:
         sys.exit(__doc__)

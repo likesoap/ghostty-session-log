@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install or remove Ghostty session logging for the current user (macOS only).
 #
-#   ./install.sh              install / update
-#   ./install.sh --uninstall  remove the .zshrc hook and the installed files
+#   ./install.sh              install / update (.zshrc hook + launchd agent running the renderer daemon)
+#   ./install.sh --uninstall  remove the agent, the .zshrc hook and the installed files
 #
 # Running the installer again is safe.
 
@@ -15,6 +15,9 @@ ZSHRC="$HOME/.zshrc"
 MARK_BEGIN="# >>> Ghostty session logging >>>"
 MARK_END="# <<< Ghostty session logging <<<"
 HOOK_PATH="ghostty-session-log/ghostty-session-log.zsh"
+LABEL="com.ghostty-session-log.daemon"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+GUI="gui/$(id -u)"
 
 MODE=install
 case "${1:-}" in
@@ -139,6 +142,52 @@ PY
     fi
 }
 
+install_agent() {
+    py=$(command -v python3) || { say "warning: python3 not found; no daemon installed, raw logs only."; return 0; }
+    mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
+    cat > "$PLIST" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$py</string>
+        <string>$TARGET_DIR/ghostty-log.py</string>
+        <string>daemon</string>
+        <string>$LOG_DIR</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ProcessType</key><string>Background</string>
+    <key>StandardOutPath</key><string>/dev/null</string>
+    <key>StandardErrorPath</key><string>$LOG_DIR/daemon.err</string>
+</dict>
+</plist>
+PLISTEOF
+    plutil -lint "$PLIST" >/dev/null || die "generated $PLIST is invalid."
+
+    # Per-session followers of the previous version would write the same .txt files; the daemon replays from byte 0.
+    pkill -f 'ghostty-log.py follow' 2>/dev/null || :
+    launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
+    if launchctl bootstrap "$GUI" "$PLIST"; then
+        say "Started launchd agent $LABEL"
+    else
+        say "warning: could not start the agent. Sessions still record raw logs; render them with:"
+        say "  $py $TARGET_DIR/ghostty-log.py daemon"
+    fi
+}
+
+remove_agent() {
+    launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
+    if [ -f "$PLIST" ]; then
+        rm -f "$PLIST"
+        say "Removed launchd agent $LABEL"
+    fi
+}
+
 remove_files() {
     if [ "$SRC_DIR" = "$TARGET_DIR" ]; then
         say "The program directory is the folder containing this installer."
@@ -156,13 +205,15 @@ if [ "$MODE" = install ]; then
     zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
     add_hook
     check_python
+    install_agent
 
     say ""
     say "Done. Open a new Ghostty window to start recording."
     say "  raw logs:   $LOG_DIR/*.raw.log"
-    say "  text logs:  $LOG_DIR/*.txt"
+    say "  text logs:  $LOG_DIR/*.txt   (written by the daemon; errors in $LOG_DIR/daemon.err)"
     say "  uninstall:  $TARGET_DIR/install.sh --uninstall"
 else
+    remove_agent
     remove_hook
     remove_files
     say ""

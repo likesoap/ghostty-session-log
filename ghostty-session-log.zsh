@@ -3,9 +3,8 @@
 # Two jobs only:
 #   1. record the raw terminal stream (all control sequences) to a tokenized file
 #   2. stop this session from reading its own logs (raw and rendered)
-# Rendering the raw log to text is done by ghostty-log.py, which only reads it.
-
-_GSL_DIR="${0:A:h}"
+# Rendering the raw log to text is done by the ghostty-log.py daemon (launchd agent, see install.sh),
+# which only reads it.
 
 # --- 1. Record: raw log + session token ---
 if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
@@ -17,10 +16,9 @@ if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
     [[ -n "$CURRENT_GHOSTTY_TOKEN" ]] || CURRENT_GHOSTTY_TOKEN="$(printf '%08x' "$RANDOM")"
     export CURRENT_GHOSTTY_TOKEN
     export CURRENT_GHOSTTY_LOG="$LOG_DIR/ghostty_$(date +%Y%m%d_%H%M%S)_$$_${CURRENT_GHOSTTY_TOKEN}.raw.log"
+    # Width for the renderer: written before the raw log exists, so the daemon never sees one without the other.
+    (( ${COLUMNS:-0} > 0 )) && print -r -- "$COLUMNS" > "${CURRENT_GHOSTTY_LOG%.raw.log}.cols"
     : > "$CURRENT_GHOSTTY_LOG"
-    # Follower reads the raw log until this shell's pid (script, after exec) ends.
-    command -v python3 >/dev/null && python3 "$_GSL_DIR/ghostty-log.py" follow "$CURRENT_GHOSTTY_LOG" $$ ${COLUMNS:-120} \
-        >/dev/null 2>>"$LOG_DIR/follower.err" &!
     exec script -q -F "$CURRENT_GHOSTTY_LOG"
 fi
 
