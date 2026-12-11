@@ -160,7 +160,7 @@ if [ "$MODE" = install ]; then
     say ""
     say "Done. Open a new Ghostty window to start recording."
     say "  raw logs:   $LOG_DIR/*.raw.log"
-    say "  clean logs: $LOG_DIR/*.clean.txt"
+    say "  text logs:  $LOG_DIR/*.txt"
     say "  uninstall:  $TARGET_DIR/install.sh --uninstall"
 else
     remove_hook

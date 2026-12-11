@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-# REVIEW(no-viewer): the ghostlog/render viewer was removed; this module now
-# only maintains the live .clean.txt while a session is being recorded.
-"""Turn a raw `script` terminal capture into clean text.
+"""Read-only follower: render a raw `script` capture into plain text.
 
-  ghostty-log.py follow LOG PID COLS   append clean lines to BASE.clean.txt until PID exits
+  ghostty-log.py follow RAW_LOG PID COLS   append text to RAW_LOG's sibling .txt until PID exits
 
-Known limits (the .raw.log always keeps everything):
-  - full-screen programs (vim, less, top) are replaced by one marker line
-  - the live .clean.txt uses the session's startup width
+Only reads the raw log; never modifies it. Known limits:
+  - full-screen programs (vim, less, top) become one marker line; see the raw log
+  - the text uses the session's startup width
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
 
-# REVIEW: Changes made after the initial import are tagged `REVIEW(...)`.
-# Grep for `REVIEW(` to find every touched block.
-import hashlib
 import os
 import re
 import signal
@@ -25,10 +20,7 @@ import pyte  # noqa: E402
 from wcwidth import wcwidth  # noqa: E402
 
 MARK = "[fullscreen program: not recorded here, see raw log]"
-MARK_END = "[fullscreen ended]"  # REVIEW(alt-recovery)
 ALT_RE = re.compile(rb"\x1b\[\?(?:47|1047|1049)([hl])")
-# REVIEW(alt-recovery): OSC 133;A is emitted by the zsh precmd hook.
-PROMPT_RE = re.compile(rb"\x1b\]133;A(?:\x07|\x1b\\)")
 PARTIAL_RE = re.compile(rb"\x1b(?:\[(?:\?[0-9]{0,4})?)?$")  # escape cut off by a chunk boundary
 HOLD_BACK = 3  # rows kept back while busy: zsh may redraw a wrapped command line upward
 
@@ -40,10 +32,10 @@ class Screen(pyte.Screen):
         super().__init__(cols, rows)
         self.out = out
         self.done = 0  # rows [0, done) were already written
-        self.started = False  # REVIEW(clear): wait for the first non-empty row
+        self.started = False  # wait for the first non-empty row
 
     def reset(self):
-        # REVIEW(clear): keep the row watermark in sync with RIS resets.
+        # keep the row watermark in sync with RIS resets.
         # pyte resets the screen on RIS (ESC c); save visible rows first, then
         # make our row watermark follow the cleared screen.
         if getattr(self, "out", None) is not None:
@@ -70,7 +62,7 @@ class Screen(pyte.Screen):
         return "".join(chars).rstrip()
 
     def flush(self, upto):
-        # REVIEW(clear): skip clear-screen blanks without advancing `done`.
+        # skip clear-screen blanks without advancing `done`.
         y = self.done
         while y < upto:
             text = self.text(y)
@@ -89,7 +81,7 @@ class Screen(pyte.Screen):
         return max((y for y in range(self.lines) if self.text(y)), default=-1)
 
     def index(self):
-        # REVIEW(clear): respect `started` while scrolling a cleared screen.
+        # respect `started` while scrolling a cleared screen.
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         if self.cursor.y == bottom and top == 0:  # top row is about to scroll away
             if self.done == 0:
@@ -102,7 +94,7 @@ class Screen(pyte.Screen):
         super().index()
 
     def erase_in_display(self, how=0, *args, **kwargs):
-        # REVIEW(clear): reset the row watermark after a full-screen erase.
+        # reset the row watermark after a full-screen erase.
         if how in (2, 3):  # full-screen erase: save what is on screen first
             self.flush(self.last_row() + 1)
         super().erase_in_display(how, *args, **kwargs)
@@ -135,7 +127,7 @@ class Renderer:
         self._chunk(data[pos:])
 
     def feed_safe(self, data):
-        # An unknown sequence must not kill the follower: note it in the clean file and go on.
+        # An unknown sequence must not kill the follower: note it in the text file and go on.
         try:
             self.feed(data)
         except Exception as e:
@@ -147,18 +139,8 @@ class Renderer:
     def _chunk(self, data):
         if not data:
             return
-        # REVIEW(alt-recovery): leave alt-screen mode when a prompt marker arrives.
         if self.alt:
-            m = PROMPT_RE.search(data)
-            if not m:
-                return  # still inside the full-screen program
-            # A shell prompt means the program is gone even if it never sent
-            # ?1049l (SIGKILL, crash, reset). Drop its tail and resume.
-            self.alt = False
-            self.write(MARK_END)
-            data = data[m.end():]
-            if not data:
-                return
+            return
         self.stream.feed(data)
 
     def tick(self, idle):
@@ -169,10 +151,6 @@ class Renderer:
         if self.carry:
             self.stream.feed(self.carry)
         self.screen.flush(self.screen.last_row() + 1)
-
-
-def base_of(path):  # also accepts old-style names without ".raw"
-    return re.sub(r"(\.raw)?\.log$", "", path)
 
 
 def alive(pid):
@@ -187,13 +165,11 @@ def alive(pid):
 
 def follow(path, pid, cols):
     signal.signal(signal.SIGHUP, signal.SIG_IGN)  # survive the terminal closing
-    base = base_of(path)
-    # REVIEW(permissions): clean copy is world-readable (644) for sharing.
-    out = open(base + ".clean.txt", "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o644))
+    out = open(re.sub(r"\.raw\.log$", "", path) + ".txt", "a", encoding="utf-8")
 
     def write(line):
         out.write(line + "\n")
-        out.flush()  # editors and tail -f see it immediately
+        out.flush()  # tail -f sees it immediately
 
     r = Renderer(cols, write)
     with open(path, "rb") as f:
@@ -213,13 +189,6 @@ def follow(path, pid, cols):
             time.sleep(0.1)
     r.close()
     out.close()
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    # REVIEW(permissions): checksum is world-readable (644) for sharing.
-    with open(base + ".sha256", "w", opener=lambda p, f: os.open(p, f, 0o644)) as f:
-        f.write("%s  %s\n" % (h.hexdigest(), os.path.basename(path)))
 
 
 if __name__ == "__main__":
