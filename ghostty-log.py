@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
-"""Read-only follower: render a raw `script` capture into plain text.
+"""Read-only renderer: turn raw `script` captures into plain text.
 
   ghostty-log.py follow RAW_LOG PID COLS   append text to RAW_LOG's sibling .txt until PID exits
+  ghostty-log.py daemon [--once] [LOG_DIR] render every session in LOG_DIR with one process
+
+The daemon treats each *.raw.log as a job: it replays the log from byte 0 into BASE.txt
+and keeps following while the session's pid lives. A session is finished when its pid is gone
+and BASE.txt is at least as new as the raw log (the daemon touches it on completion), so
+sessions that start and end between two scans, and sessions that ended while the daemon was
+down, are rendered the next time it looks. Width comes from BASE.cols (one number), else 200.
 
 Only reads the raw log; never modifies it. Known limits:
   - full-screen programs (vim, less, top) become one marker line; see the raw log
@@ -12,8 +19,10 @@ Only reads the raw log; never modifies it. Known limits:
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))
 import pyte  # noqa: E402
@@ -191,9 +200,132 @@ def follow(path, pid, cols):
     out.close()
 
 
+POLL = 0.1          # seconds to sleep when no session had new data
+SCAN = 0.5          # seconds between directory scans
+CHUNK = 65536       # bytes read per session per turn, so one busy session cannot starve the rest
+IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
+DEFAULT_COLS = 200  # used when BASE.cols is missing
+NAME_RE = re.compile(r"^ghostty_\d{8}_\d{6}_(\d+)(?:_[0-9a-f]{8})?\.raw\.log$")
+
+
+def base_of(path):
+    return re.sub(r"\.raw\.log$", "", path)
+
+
+def pid_of(path):
+    m = NAME_RE.match(os.path.basename(path))
+    return int(m.group(1)) if m else 0
+
+
+def read_cols(path):
+    try:
+        with open(base_of(path) + ".cols") as f:
+            return min(max(int(f.read().strip()), 20), 1000)
+    except (OSError, ValueError):
+        return DEFAULT_COLS
+
+
+def is_script(pid):
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True).stdout
+    return os.path.basename(out.strip()) == "script"
+
+
+def complete(path):
+    """Session is over and its text was fully rendered (see module docstring)."""
+    pid = pid_of(path)
+    if pid and alive(pid):
+        return False
+    try:
+        return os.stat(base_of(path) + ".txt").st_mtime >= os.stat(path).st_mtime
+    except OSError:
+        return False
+
+
+class Session:
+    """One raw log rendered into BASE.txt. Always starts at byte 0, so a restart just redoes it."""
+
+    def __init__(self, path):
+        self.pid, self.txt = pid_of(path), base_of(path) + ".txt"
+        self.f = open(path, "rb")
+        self.out = open(self.txt, "w", encoding="utf-8")
+        self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
+        self.last, self.recheck, self.is_script = time.monotonic(), 0.0, True
+
+    def running(self, now):
+        if not (self.pid and alive(self.pid)):
+            return False
+        if now - self.last < IDLE_DONE:  # also covers the moment before the shell exec()s script
+            return True
+        if now >= self.recheck:  # ps is slow: ask at most once a minute
+            self.is_script, self.recheck = is_script(self.pid), now + 60
+        return self.is_script
+
+    def step(self):
+        """Render one chunk. Returns (finished, got_data)."""
+        data, now = self.f.read(CHUNK), time.monotonic()
+        if data:
+            self.r.feed_safe(data)
+            self.r.tick(False)
+            self.out.flush()  # tail -f / editors see it per chunk
+            self.last = now
+            return False, True
+        if self.running(now):
+            if now - self.last > 0.5:
+                self.r.tick(True)
+                self.out.flush()
+            return False, False
+        self.r.feed_safe(self.f.read())  # the pid is gone: take what was written since the last read
+        self.r.close()
+        self.close()
+        os.utime(self.txt)  # mark complete: text is now newer than the raw log
+        return True, False
+
+    def close(self):
+        self.f.close()
+        self.out.close()
+
+
+def daemon(log_dir, once=False):
+    sessions, skip, next_scan = {}, set(), 0.0
+    while True:
+        now = time.monotonic()
+        if now >= next_scan:
+            next_scan = now + SCAN
+            for name in os.listdir(log_dir):
+                if not name.endswith(".raw.log") or name in sessions or name in skip:
+                    continue
+                path = os.path.join(log_dir, name)
+                try:
+                    if complete(path):
+                        skip.add(name)
+                    else:
+                        sessions[name] = Session(path)
+                except OSError:
+                    traceback.print_exc()
+                    skip.add(name)
+        busy = False
+        for name, s in list(sessions.items()):
+            try:
+                finished, got = s.step()
+            except Exception:  # one bad session must not stop the others; it is retried on restart
+                traceback.print_exc()
+                s.close()
+                finished, got = True, False
+            busy = busy or got
+            if finished:
+                del sessions[name]
+                skip.add(name)
+        if once and not sessions:
+            return
+        if not busy:
+            time.sleep(POLL)
+
+
 if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     if cmd == "follow" and len(args) == 3:
         follow(args[0], int(args[1]), int(args[2]))
+    elif cmd == "daemon" and len(args) <= 2 and all(a == "--once" or not a.startswith("-") for a in args):
+        daemon(os.path.expanduser(next((a for a in args if a != "--once"), "~/ghostty-logs")), "--once" in args)
     else:
         sys.exit(__doc__)
