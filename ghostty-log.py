@@ -12,7 +12,8 @@ down, are rendered the next time it looks. Width comes from BASE.cols (one numbe
 
 Only reads the raw log; never modifies it. Known limits:
   - full-screen programs (vim, less, top) become one marker line; see the raw log
-  - the text uses the session's startup width
+  - the text is rendered at the session's startup width; lines the terminal auto-wrapped are written
+    as one line (the editor wraps them), but breaks a program inserted itself stay
   - the line being edited is written only after it is finished (or after 0.5s idle)
 """
 
@@ -35,7 +36,13 @@ HOLD_BACK = 3  # rows kept back while busy: zsh may redraw a wrapped command lin
 
 
 class Screen(pyte.Screen):
-    """pyte screen that hands finished rows to `out` instead of keeping history."""
+    """pyte screen that hands finished rows to `out` instead of keeping history.
+
+    Rows the terminal auto-wrapped (text longer than the width, no newline sent) are remembered in
+    `wrapped` and written as ONE line, so the text editor can wrap them to its own width. Stale marks
+    only cost a hard line break, wrong marks would glue unrelated lines, so every operation that
+    rewrites a row clears its mark.
+    """
 
     def __init__(self, cols, rows, out):
         super().__init__(cols, rows)
@@ -48,10 +55,11 @@ class Screen(pyte.Screen):
         # pyte resets the screen on RIS (ESC c); save visible rows first, then
         # make our row watermark follow the cleared screen.
         if getattr(self, "out", None) is not None:
-            self.flush(self.last_row() + 1)
+            self.flush(self.last_row() + 1, force=True)
         super().reset()
         self.done = 0
         self.started = False
+        self.wrapped = set()  # rows whose text continues on the next row
 
     def set_margins(self, *args, private=False, **kwargs):
         # `CSI ? Pm r` (restore private modes) is dispatched here with private=True
@@ -59,7 +67,15 @@ class Screen(pyte.Screen):
         if not private:
             super().set_margins(*args, **kwargs)
 
-    def text(self, y):
+    def draw(self, data):
+        if self.cursor.x + 2 * len(data) < self.columns:  # cannot reach the right edge
+            return super().draw(data)
+        for ch in data:
+            if self.cursor.x == self.columns and pyte.modes.DECAWM in self.mode:
+                self.wrapped.add(self.cursor.y)  # this char starts the auto-wrapped continuation row
+            super().draw(ch)
+
+    def text(self, y, strip=True):
         row, chars, skip = self.buffer[y], [], False
         for x in range(self.columns):
             if skip:
@@ -68,21 +84,35 @@ class Screen(pyte.Screen):
             c = row[x].data
             skip = bool(c) and wcwidth(c[0]) == 2
             chars.append(c)
-        return "".join(chars).rstrip()
+        text = "".join(chars)
+        return text.rstrip() if strip else text
 
-    def flush(self, upto):
+    def chain_end(self, y):
+        while y in self.wrapped and y < self.lines - 1:
+            y += 1
+        return y
+
+    def chain_text(self, y, e):  # rows y..e as one line; wrapped rows keep their trailing spaces
+        return "".join(self.text(k, False) for k in range(y, e)) + self.text(e)
+
+    def flush(self, upto, force=False):
+        # A wrapped chain is written only once its last row is above `upto` (or when forced):
+        # zsh may still be redrawing the rows near the cursor.
         # skip clear-screen blanks without advancing `done`.
         y = self.done
         while y < upto:
-            text = self.text(y)
+            e = self.chain_end(y)
+            if e >= upto and not force:
+                break
+            text = self.chain_text(y, e)
             if not self.started and not text:
                 # Skip the blank rows left by a full clear without advancing
                 # `done`: the cursor may still move back up and write there.
-                y += 1
+                y = e + 1
                 continue
             self.started = True
             self.out(text)
-            y += 1
+            y = e + 1
         if self.started:
             self.done = max(self.done, y)
 
@@ -92,22 +122,68 @@ class Screen(pyte.Screen):
     def index(self):
         # respect `started` while scrolling a cleared screen.
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
-        if self.cursor.y == bottom and top == 0:  # top row is about to scroll away
+        scrolls = self.cursor.y == bottom
+        if scrolls and top == 0:  # top row is about to scroll away
             if self.done == 0:
-                text = self.text(0)
+                e = self.chain_end(0)
+                if e >= bottom:  # one logical line fills the whole screen: give up joining
+                    e = 0
+                text = self.chain_text(0, e)
                 if self.started or text:
                     self.started = True
                     self.out(text)
+                    self.done = e  # rows 1..e were part of that line and move up with the scroll
             else:
                 self.done -= 1
         super().index()
+        if scrolls:
+            self.wrapped = {y - 1 if top < y <= bottom else y for y in self.wrapped if y != top}
+
+    def reverse_index(self):
+        top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+        scrolls = self.cursor.y == top
+        super().reverse_index()
+        if scrolls:
+            self.wrapped = {y + 1 if top <= y < bottom else y for y in self.wrapped if y != bottom}
+
+    def _unwrap(self, first, last):
+        self.wrapped -= set(range(first, last + 1))
+
+    def erase_in_line(self, how=0, private=False):
+        self._unwrap(self.cursor.y, self.cursor.y)
+        super().erase_in_line(how, private)
+
+    def insert_characters(self, count=None):
+        self._unwrap(self.cursor.y, self.cursor.y)
+        super().insert_characters(count)
+
+    def delete_characters(self, count=None):
+        self._unwrap(self.cursor.y, self.cursor.y)
+        super().delete_characters(count)
+
+    def erase_characters(self, count=None):
+        self._unwrap(self.cursor.y, self.cursor.y)
+        super().erase_characters(count)
+
+    def insert_lines(self, count=None):
+        self._unwrap(self.cursor.y, self.lines)  # rows below move; drop their marks
+        super().insert_lines(count)
+
+    def delete_lines(self, count=None):
+        self._unwrap(self.cursor.y, self.lines)
+        super().delete_lines(count)
 
     def erase_in_display(self, how=0, *args, **kwargs):
         # reset the row watermark after a full-screen erase.
         if how in (2, 3):  # full-screen erase: save what is on screen first
-            self.flush(self.last_row() + 1)
+            self.flush(self.last_row() + 1, force=True)
         super().erase_in_display(how, *args, **kwargs)
-        if how in (2, 3):
+        if how == 0:
+            self._unwrap(self.cursor.y, self.lines)
+        elif how == 1:
+            self._unwrap(0, self.cursor.y)
+        else:
+            self.wrapped = set()
             self.done = 0
             self.started = False
 
@@ -159,7 +235,7 @@ class Renderer:
     def close(self):
         if self.carry:
             self.stream.feed(self.carry)
-        self.screen.flush(self.screen.last_row() + 1)
+        self.screen.flush(self.screen.last_row() + 1, force=True)
 
 
 def alive(pid):
