@@ -10,7 +10,7 @@ com.ghostty-session-log.done on BASE.txt holds its state:
   - "<raw size> <raw mtime_ns>" matching the raw log: done, never touched again (editing is safe)
   - no tag on a non-empty .txt: an editor replaced it (atomic saves drop xattrs): yours, left alone
 Sessions that start and end between two scans, or while the daemon was down, are rendered the
-next time it looks. Width comes from BASE.cols (one number), else 200.
+next time it looks. The width is the xattr com.ghostty-session-log.cols on the raw log (set by the shell), else 200.
 
 While the terminal app (Ghostty) runs, every raw log is append-only (chflags uappnd): the recording can
 grow but rm, mv and truncating are refused. When the app exits the daemon unlocks them all again, and a
@@ -264,7 +264,7 @@ RESCAN = 60         # safety directory rescan; new files normally arrive as a kq
 IDLE_FLUSH = 0.5    # silence after output before the line being edited is written too
 CHUNK = 65536       # bytes read per session per turn, so one busy session cannot starve the rest
 IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
-DEFAULT_COLS = 200  # used when BASE.cols is missing
+DEFAULT_COLS = 200  # used when the raw log has no width attribute
 APP = os.environ.get("GSL_APP", "ghostty")  # name of the terminal app's process (tests use a stand-in)
 NAME_RE = re.compile(r"^ghostty_\d{8}_\d{6}_(\d+)(?:_[0-9a-f]{8})?\.raw\.log$")
 
@@ -280,10 +280,24 @@ def pid_of(path):
 
 def read_cols(path):
     try:
-        with open(base_of(path) + ".cols") as f:
-            return min(max(int(f.read().strip()), 20), 1000)
-    except (OSError, ValueError):
+        return min(max(int(get_tag(path, COLS_ATTR)), 20), 1000)
+    except (TypeError, ValueError):  # no attribute (None) or garbage
         return DEFAULT_COLS
+
+
+def migrate_cols(log_dir):
+    """Older versions kept the width in BASE.cols. Move it onto the raw log and drop orphans."""
+    for name in os.listdir(log_dir):
+        if not name.endswith(".cols"):
+            continue
+        cols, raw = os.path.join(log_dir, name), os.path.join(log_dir, name[:-5] + ".raw.log")
+        try:
+            if os.path.exists(raw) and get_tag(raw, COLS_ATTR) is None:
+                with open(cols) as f:
+                    set_tag(raw, str(int(f.read().strip())), COLS_ATTR)  # an append-only log still takes attributes
+            os.remove(cols)
+        except (OSError, ValueError):
+            traceback.print_exc()  # keep the file: it is still the only copy of the width
 
 
 def is_script(pid):
@@ -292,7 +306,8 @@ def is_script(pid):
 
 
 # macOS xattr calls (Python's os.*xattr functions are Linux-only).
-DONE_ATTR = b"com.ghostty-session-log.done"
+DONE_ATTR = b"com.ghostty-session-log.done"  # on the .txt: rendering state
+COLS_ATTR = b"com.ghostty-session-log.cols"  # on the raw log: terminal width at recording time
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 _libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
 _libc.getxattr.restype = ctypes.c_ssize_t
@@ -305,19 +320,19 @@ _libc.fremovexattr.restype = ctypes.c_int
 RENDERING = "rendering"
 
 
-def get_tag(path):
+def get_tag(path, attr=DONE_ATTR):
     buf = ctypes.create_string_buffer(128)
-    n = _libc.getxattr(os.fsencode(path), DONE_ATTR, buf, len(buf), 0, 0)
+    n = _libc.getxattr(os.fsencode(path), attr, buf, len(buf), 0, 0)
     return buf.raw[:n].decode() if n >= 0 else None  # None: no tag (ENOATTR) or no file
 
 
-def set_tag(target, value):
+def set_tag(target, value, attr=DONE_ATTR):
     """Tag a path, or an open fd (the file we are writing, even if someone renamed it meanwhile)."""
     data = value.encode()
     if isinstance(target, int):
-        rc = _libc.fsetxattr(target, DONE_ATTR, data, len(data), 0, 0)
+        rc = _libc.fsetxattr(target, attr, data, len(data), 0, 0)
     else:
-        rc = _libc.setxattr(os.fsencode(target), DONE_ATTR, data, len(data), 0, 0)
+        rc = _libc.setxattr(os.fsencode(target), attr, data, len(data), 0, 0)
     if rc != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e), str(target))
@@ -425,9 +440,15 @@ class Session:
             os.remove(base_of(path) + ".live.txt")  # left by the previous version
         except FileNotFoundError:
             pass
-        self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
+        self._r = None  # built on first use: the shell sets the width attribute just after it creates the empty log
         self.last, self.pending = time.monotonic(), False
         self.recheck, self.trusted = 0.0, False
+
+    @property
+    def r(self):
+        if self._r is None:
+            self._r = Renderer(read_cols(self.path), lambda line: self.out.write(line + "\n"))
+        return self._r
 
     def _open_txt(self, exclusive=False):
         # Tag before truncating, so a .txt that is ours is never untagged (untagged = the user's).
@@ -533,6 +554,7 @@ def daemon(log_dir, once=False):
     watch = DirWatch(kq, log_dir)
     app = App(kq, log_dir)
     os.makedirs(log_dir, exist_ok=True)
+    migrate_cols(log_dir)
     app.look()
     app.lock_all(bool(app.pids))  # also clears locks left by a daemon that died while the app was gone
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))

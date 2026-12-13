@@ -172,7 +172,12 @@ PLISTEOF
     # Per-session followers of the previous version would write .txt files too; the daemon replays from byte 0.
     pkill -f 'ghostty-log.py follow' 2>/dev/null || :
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
-    if launchctl bootstrap "$GUI" "$PLIST"; then
+    # bootout returns before the old daemon is gone (it unlocks the logs on SIGTERM); bootstrapping too early fails with EIO
+    n=0; while launchctl print "$GUI/$LABEL" >/dev/null 2>&1 && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    n=0; until launchctl bootstrap "$GUI" "$PLIST" 2>/dev/null; do
+        n=$((n + 1)); [ "$n" -lt 5 ] || break; sleep 1
+    done
+    if launchctl print "$GUI/$LABEL" >/dev/null 2>&1; then
         say "Started launchd agent $LABEL"
     else
         say "warning: could not start the agent. Sessions still record raw logs; render them with:"

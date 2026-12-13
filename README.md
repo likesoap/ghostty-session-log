@@ -44,7 +44,12 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   tag, so an untagged `.txt` means you edited it. A `.txt` still marked
   `rendering` (daemon stopped mid-render) is rendered again from the start.
   To have a `.txt` regenerated, delete it.
-- The session's width is in `…_<token>.cols`; logs without it use 200 columns.
+- The terminal width is stored on the raw log itself, as the extended attribute
+  `com.ghostty-session-log.cols` (set by the shell with zsh's `zsetattr`; see it
+  with `xattr -l file`). There is no separate file, and it travels with the log
+  when you copy or move it. Logs without it are rendered at 200 columns.
+  `.cols` files from older versions are moved onto their raw log and removed
+  when the daemon starts; a `.cols` without a raw log is deleted.
 
 ### Locked raw logs
 

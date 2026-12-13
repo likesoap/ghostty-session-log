@@ -16,9 +16,9 @@ if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
     [[ -n "$CURRENT_GHOSTTY_TOKEN" ]] || CURRENT_GHOSTTY_TOKEN="$(printf '%08x' "$RANDOM")"
     export CURRENT_GHOSTTY_TOKEN
     export CURRENT_GHOSTTY_LOG="$LOG_DIR/ghostty_$(date +%Y%m%d_%H%M%S)_$$_${CURRENT_GHOSTTY_TOKEN}.raw.log"
-    # Width for the renderer: written before the raw log exists, so the daemon never sees one without the other.
-    (( ${COLUMNS:-0} > 0 )) && print -r -- "$COLUMNS" > "${CURRENT_GHOSTTY_LOG%.raw.log}.cols"
     : > "$CURRENT_GHOSTTY_LOG"
+    # Width for the renderer, kept as an attribute of the raw log (no extra file; it stays with the log).
+    (( ${COLUMNS:-0} > 0 )) && zmodload zsh/attr 2>/dev/null && zsetattr "$CURRENT_GHOSTTY_LOG" com.ghostty-session-log.cols "$COLUMNS"
     exec script -q -F "$CURRENT_GHOSTTY_LOG"
 fi
 
