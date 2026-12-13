@@ -48,18 +48,38 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
 
 ### Locked raw logs
 
-While Ghostty is running, every `*.raw.log` is append-only (`chflags uappnd`):
-the recording keeps growing, but `rm`, `mv` (also to the Trash) and truncating
-are refused. The daemon watches the Ghostty process and unlocks all raw logs the
-moment it exits, when the daemon starts without Ghostty running, and when the
-daemon is stopped normally. A log of a live session is locked once its first
-output arrived (locking earlier would stop `script` from opening it).
+While Ghostty is running, the daemon marks every `*.raw.log` append-only
+(`chflags uappnd`, shown as `uappnd` by `ls -lO`). The recording keeps growing, but
+`rm`, `mv` (also moving to the Trash) and truncating (`: > file`) fail with
+"Operation not permitted". Reading is not affected. Only raw logs are locked; the
+`.txt` files stay freely deletable and editable.
 
-- This only guards against accidents: you can always `chflags nouappnd file`.
-- First version: the daemon is assumed to be running. If it is down, nothing is
-  locked and nothing is rendered; it catches up when it is back.
-- Finished sessions stay locked until Ghostty quits. To clean up old logs, quit
-  Ghostty first (or `chflags nouappnd ~/ghostty-logs/*.raw.log`).
+The lock belongs to the daemon, so it only exists while the daemon is running.
+It watches the Ghostty process (found by name) and sets or clears the locks:
+
+| Situation | Raw logs |
+| --- | --- |
+| Ghostty is running and the daemon is running | **Locked**: all of them, old sessions too |
+| A new session starts | Locked after its first output (see below) |
+| A tab or window is closed | Stays locked; the lock follows the app, not the tab |
+| **Ghostty exits** (quit or crash) | **All unlocked** at once |
+| The daemon starts while Ghostty is not running | All unlocked (this repairs locks left by a daemon that died) |
+| The daemon starts while Ghostty is running | All locked |
+| The daemon is stopped normally (`launchctl bootout`, uninstall, logout) | All unlocked before it exits |
+| The daemon is killed (`kill -9`) or crashes | Locks stay until launchd restarts it and the rules above apply again |
+| The daemon is not installed or not running | Nothing is locked or rendered |
+| `./install.sh --uninstall` | All unlocked |
+
+A live session's log is locked only once its first output has arrived:
+`script` truncates the file when it opens it, and the flag would make that fail
+and the tab would not start.
+
+To get at a log early, run `chflags nouappnd ~/ghostty-logs/*.raw.log`, or quit
+Ghostty. The lock only guards against accidents; the owner can always remove it.
+It does not stop a session from reading its own log, which is what the shell
+guard is for.
+
+First version: the daemon is assumed to be always running.
 
 ### Starting a `.txt` over
 
