@@ -12,6 +12,12 @@ com.ghostty-session-log.done on BASE.txt holds its state:
 Sessions that start and end between two scans, or while the daemon was down, are rendered the
 next time it looks. Width comes from BASE.cols (one number), else 200.
 
+While the terminal app (Ghostty) runs, every raw log is append-only (chflags uappnd): the recording can
+grow but rm, mv and truncating are refused. When the app exits the daemon unlocks them all again, and a
+daemon that starts without the app running clears stale locks. The daemon must be running for this.
+Delete or move a session's .txt while it is rendering and the daemon continues into a fresh .txt with
+only what comes after (if the daemon itself restarts it renders the whole session again).
+
 Only reads the raw log; never modifies it. Known limits:
   - full-screen programs (vim, less, top) become one marker line; see the raw log
   - the text is rendered at the session's startup width; lines the terminal auto-wrapped are written
@@ -24,6 +30,8 @@ import ctypes.util
 import os
 import re
 import select
+import signal
+import stat
 import subprocess
 import sys
 import time
@@ -257,6 +265,7 @@ IDLE_FLUSH = 0.5    # silence after output before the line being edited is writt
 CHUNK = 65536       # bytes read per session per turn, so one busy session cannot starve the rest
 IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
 DEFAULT_COLS = 200  # used when BASE.cols is missing
+APP = os.environ.get("GSL_APP", "ghostty")  # name of the terminal app's process (tests use a stand-in)
 NAME_RE = re.compile(r"^ghostty_\d{8}_\d{6}_(\d+)(?:_[0-9a-f]{8})?\.raw\.log$")
 
 
@@ -291,6 +300,8 @@ _libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ct
 _libc.setxattr.restype = ctypes.c_int
 _libc.fsetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
 _libc.fsetxattr.restype = ctypes.c_int
+_libc.fremovexattr.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+_libc.fremovexattr.restype = ctypes.c_int
 RENDERING = "rendering"
 
 
@@ -310,6 +321,10 @@ def set_tag(target, value):
     if rc != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e), str(target))
+
+
+def clear_tag(fd):
+    _libc.fremovexattr(fd, DONE_ATTR, 0)
 
 
 def stamp(path):
@@ -336,11 +351,63 @@ def complete(path):
     return True  # untagged .txt was edited by the user: keep it
 
 
+def set_lock(path, on):
+    """Append-only flag: the recording can still grow, but rm, mv and truncating are refused."""
+    try:
+        flags = os.stat(path).st_flags
+        want = flags | stat.UF_APPEND if on else flags & ~stat.UF_APPEND
+        if want != flags:
+            os.chflags(path, want)
+    except OSError:  # the file vanished
+        pass
+
+
+def lockable(path):
+    """A live session's log is locked only after `script` wrote to it: its open() truncates, which the flag refuses."""
+    pid = pid_of(path)
+    try:
+        return os.path.getsize(path) > 0 or not (pid and alive(pid))
+    except OSError:
+        return False
+
+
+class App:
+    """The terminal app. While it runs the raw logs are locked; when it exits they are all unlocked."""
+
+    def __init__(self, kq, log_dir):
+        self.kq, self.dir, self.pids = kq, log_dir, set()
+
+    def look(self):
+        """Find running app processes (one ps call) and watch them. True if the app was not known to run before."""
+        was_up = bool(self.pids)
+        out = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            pid, _, comm = line.strip().partition(" ")
+            if pid.isdigit() and os.path.basename(comm.strip()) == APP and int(pid) not in self.pids:
+                try:
+                    self.kq.control([select.kevent(int(pid), select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                                   select.KQ_NOTE_EXIT)], 0)
+                    self.pids.add(int(pid))
+                except OSError:  # gone already
+                    pass
+        return bool(self.pids) and not was_up
+
+    def lock_all(self, on):
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return
+        for name in names:
+            if name.endswith(".raw.log"):
+                path = os.path.join(self.dir, name)
+                set_lock(path, on and lockable(path))
+
+
 class Session:
     """One raw log rendered into BASE.txt, tagged "rendering" until done. Always starts at byte 0."""
 
     def __init__(self, path, kq):
-        self.path, self.pid = path, pid_of(path)
+        self.path, self.pid, self.kq, self.locked = path, pid_of(path), kq, False
         self.txt = base_of(path) + ".txt"
         self.f = open(path, "rb")
         # Watch before the first read: a write that lands after our last read is still reported.
@@ -353,15 +420,7 @@ class Session:
                                           select.KQ_NOTE_EXIT)], 0)
             except OSError:  # ESRCH: the session already ended
                 self.exited = True
-        # Tag before truncating, so a .txt that is ours is never untagged (untagged = the user's).
-        fd = os.open(self.txt, os.O_WRONLY | os.O_CREAT, 0o644)
-        try:
-            set_tag(fd, RENDERING)
-            os.ftruncate(fd, 0)
-        except OSError:
-            os.close(fd)
-            raise
-        self.out = os.fdopen(fd, "w", encoding="utf-8")
+        self._open_txt()
         try:
             os.remove(base_of(path) + ".live.txt")  # left by the previous version
         except FileNotFoundError:
@@ -369,6 +428,34 @@ class Session:
         self.r = Renderer(read_cols(path), lambda line: self.out.write(line + "\n"))
         self.last, self.pending = time.monotonic(), False
         self.recheck, self.trusted = 0.0, False
+
+    def _open_txt(self, exclusive=False):
+        # Tag before truncating, so a .txt that is ours is never untagged (untagged = the user's).
+        fd = os.open(self.txt, os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else 0), 0o644)
+        try:
+            set_tag(fd, RENDERING)
+            os.ftruncate(fd, 0)
+            # DELETE/RENAME tell us when the user removes or archives the .txt (see text_gone)
+            self.kq.control([select.kevent(fd, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                           select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)], 0)
+        except OSError:
+            os.close(fd)
+            raise
+        self.out = os.fdopen(fd, "w", encoding="utf-8")
+
+    def text_gone(self):
+        """The .txt was deleted or moved away: carry on in a fresh file holding only what comes next.
+        If the path exists again an editor replaced it: that is the user's file, and ours is left as an orphan."""
+        if os.path.exists(self.txt):
+            return
+        old = self.out
+        try:
+            self._open_txt(exclusive=True)
+        except OSError:
+            return
+        old.flush()
+        clear_tag(old.fileno())  # a moved-away copy is no longer ours: untagged = hands off
+        old.close()
 
     def running(self, now):
         if self.exited or not alive(self.pid):
@@ -444,7 +531,19 @@ def daemon(log_dir, once=False):
     """Sleep in kqueue until a session writes, a session's process exits or a file appears in log_dir."""
     kq = select.kqueue()
     watch = DirWatch(kq, log_dir)
+    app = App(kq, log_dir)
+    os.makedirs(log_dir, exist_ok=True)
+    app.look()
+    app.lock_all(bool(app.pids))  # also clears locks left by a daemon that died while the app was gone
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sessions, skip, rescan_at = {}, set(), 0.0
+    try:
+        daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once)
+    finally:
+        app.lock_all(False)  # a daemon that stops properly leaves nothing locked
+
+
+def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
     while True:
         now = time.monotonic()
         if now >= rescan_at:
@@ -455,10 +554,13 @@ def daemon(log_dir, once=False):
                 names = os.listdir(log_dir)
             except OSError:  # directory removed under us: retry on the next scan
                 names = []
-            for name in names:
-                if not name.endswith(".raw.log") or name in sessions or name in skip:
-                    continue
+            fresh = [n for n in names if n.endswith(".raw.log") and n not in sessions and n not in skip]
+            if fresh and not app.pids and app.look():
+                app.lock_all(True)  # the app just appeared
+            for name in fresh:
                 path = os.path.join(log_dir, name)
+                if app.pids and lockable(path):
+                    set_lock(path, True)
                 try:
                     if complete(path):
                         skip.add(name)
@@ -476,6 +578,9 @@ def daemon(log_dir, once=False):
                 s.close()
                 finished, got = True, False
             busy = busy or got
+            if got and app.pids and not s.locked:
+                s.locked = True
+                set_lock(s.path, True)  # `script` has written, so it holds the file open now
             if finished:
                 del sessions[name]
                 skip.add(name)
@@ -489,10 +594,23 @@ def daemon(log_dir, once=False):
                 rescan_at = 0.0
                 if ev.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
                     watch.close()  # reopened (and recreated) by the rescan
+            elif ev.filter == select.KQ_FILTER_PROC and ev.ident in app.pids:
+                app.pids.discard(ev.ident)
+                if not app.pids and not app.look():  # the app is gone (look() finds a second instance, if any)
+                    app.lock_all(False)
+                    for s in sessions.values():
+                        s.locked = False
             elif ev.filter == select.KQ_FILTER_PROC:
                 for s in sessions.values():
                     if s.pid == ev.ident:
                         s.exited = True
+            elif ev.filter == select.KQ_FILTER_VNODE and ev.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                for s in sessions.values():
+                    if s.out.fileno() == ev.ident:
+                        try:
+                            s.text_gone()
+                        except Exception:
+                            traceback.print_exc()
 
 
 if __name__ == "__main__":

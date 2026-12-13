@@ -182,6 +182,8 @@ PLISTEOF
 
 remove_agent() {
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
+    # The daemon unlocks on a clean stop; this covers a crash. Raw logs must never stay undeletable.
+    find "$LOG_DIR" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
     if [ -f "$PLIST" ]; then
         rm -f "$PLIST"
         say "Removed launchd agent $LABEL"

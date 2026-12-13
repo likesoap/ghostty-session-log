@@ -46,6 +46,28 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   To have a `.txt` regenerated, delete it.
 - The session's width is in `…_<token>.cols`; logs without it use 200 columns.
 
+### Locked raw logs
+
+While Ghostty is running, every `*.raw.log` is append-only (`chflags uappnd`):
+the recording keeps growing, but `rm`, `mv` (also to the Trash) and truncating
+are refused. The daemon watches the Ghostty process and unlocks all raw logs the
+moment it exits, when the daemon starts without Ghostty running, and when the
+daemon is stopped normally. A log of a live session is locked once its first
+output arrived (locking earlier would stop `script` from opening it).
+
+- This only guards against accidents: you can always `chflags nouappnd file`.
+- First version: the daemon is assumed to be running. If it is down, nothing is
+  locked and nothing is rendered; it catches up when it is back.
+- Finished sessions stay locked until Ghostty quits. To clean up old logs, quit
+  Ghostty first (or `chflags nouappnd ~/ghostty-logs/*.raw.log`).
+
+### Starting a `.txt` over
+
+Delete (`rm`) or move away (`mv x.txt archive/`) the `.txt` of a session that is
+still running and the daemon continues in a fresh `.txt` that holds only what is
+written afterwards. If the daemon itself restarts, it renders the whole session
+again. A moved-away file loses its tag, so the daemon never touches it again.
+
 ```sh
 launchctl print gui/$(id -u)/com.ghostty-session-log.daemon   # status
 launchctl kickstart -k gui/$(id -u)/com.ghostty-session-log.daemon   # restart
