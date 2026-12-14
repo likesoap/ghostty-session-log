@@ -1,5 +1,7 @@
 # Ghostty Session Logger (macOS)
 
+**English** | [简体中文](README.zh-CN.md)
+
 Records every interactive Ghostty (zsh) session. Two single-purpose parts:
 
 | Part | Only job |
