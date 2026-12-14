@@ -135,6 +135,12 @@ class Screen(pyte.Screen):
         # respect `started` while scrolling a cleared screen.
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         scrolls = self.cursor.y == bottom
+        if scrolls and top > 0:
+            # scrolling region: row `top` scrolls away, so it must be written now; rows above stay.
+            if self.done <= top:
+                self.flush(top + 1, force=True)
+            if self.done > top:
+                self.done -= 1
         if scrolls and top == 0:  # top row is about to scroll away
             if self.done == 0:
                 e = self.chain_end(0)
@@ -245,8 +251,7 @@ class Renderer:
         self.screen.flush(y if idle else y - HOLD_BACK)
 
     def close(self):
-        if self.carry:
-            self.stream.feed(self.carry)
+        self.feed_safe(b"")  # a trailing partial escape must not fail the session's last tag
         self.screen.flush(self.screen.last_row() + 1, force=True)
 
 
@@ -366,6 +371,12 @@ def complete(path):
     return True  # untagged .txt was edited by the user: keep it
 
 
+def prune_skip(skip, names, log_dir):
+    """Keep a finished session skipped only while its .txt exists: deleting it renders the raw log again."""
+    return {n for n in skip if n in names
+            and os.path.exists(base_of(os.path.join(log_dir, n)) + ".txt")}
+
+
 def set_lock(path, on):
     """Append-only flag: the recording can still grow, but rm, mv and truncating are refused."""
     try:
@@ -373,8 +384,10 @@ def set_lock(path, on):
         want = flags | stat.UF_APPEND if on else flags & ~stat.UF_APPEND
         if want != flags:
             os.chflags(path, want)
-    except OSError:  # the file vanished
+    except FileNotFoundError:  # the file vanished
         pass
+    except OSError:  # a failed lock is a privacy regression, not something to hide
+        traceback.print_exc()
 
 
 def lockable(path):
@@ -573,12 +586,14 @@ def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
             if watch.fd is None:
                 watch.open()
             try:
-                names = os.listdir(log_dir)
+                names = set(os.listdir(log_dir))
             except OSError:  # directory removed under us: retry on the next scan
-                names = []
+                names = set()
+            # Deleting a finished session's .txt must render it again, so drop skip entries whose .txt is gone.
+            skip = prune_skip(skip, names, log_dir)
             fresh = [n for n in names if n.endswith(".raw.log") and n not in sessions and n not in skip]
-            if fresh and not app.pids and app.look():
-                app.lock_all(True)  # the app just appeared
+            if not app.pids and app.look():
+                app.lock_all(True)  # the app is running again (also after a restart without a new session)
             for name in fresh:
                 path = os.path.join(log_dir, name)
                 if app.pids and lockable(path):

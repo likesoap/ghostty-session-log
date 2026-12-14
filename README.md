@@ -1,8 +1,8 @@
 # Ghostty Session Logger (macOS)
 
-Records every interactive Ghostty (zsh) session. Two single-purpose modules:
+Records every interactive Ghostty (zsh) session. Two single-purpose parts:
 
-| Module | Only job |
+| Part | Only job |
 | --- | --- |
 | `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>_<token>.raw.log`, and stop the current session from reading its own logs (raw and text). |
 | `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<token>.txt` next to it, live while the session runs. Never modifies the raw log. |
@@ -15,7 +15,7 @@ copies bypass it). `open <file>` is allowed because it does not print into the P
 
 ## Requirements
 
-macOS, Ghostty, zsh, python3 (`pyte` and `wcwidth` are bundled in `vendor/`).
+macOS, Ghostty, zsh, `script(1)`, python3 (`pyte` and `wcwidth` are bundled in `vendor/`).
 
 ## Install / uninstall
 
@@ -43,11 +43,13 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   `.txt` is also left alone: editors that save by replacing the file drop the
   tag, so an untagged `.txt` means you edited it. A `.txt` still marked
   `rendering` (daemon stopped mid-render) is rendered again from the start.
-  To have a `.txt` regenerated, delete it.
+  Delete a `.txt` to have it rendered again: a finished session comes back in
+  full on the next scan, a live one starts over (see below).
 - The terminal width is stored on the raw log itself, as the extended attribute
   `com.ghostty-session-log.cols` (set by the shell with zsh's `zsetattr`; see it
   with `xattr -l file`). There is no separate file, and it travels with the log
-  when you copy or move it. Logs without it are rendered at 200 columns.
+  when you move it (or copy it with `cp -p` or Finder). Logs without it are
+  rendered at 200 columns.
   `.cols` files from older versions are moved onto their raw log and removed
   when the daemon starts; a `.cols` without a raw log is deleted.
 
@@ -84,14 +86,17 @@ Ghostty. The lock only guards against accidents; the owner can always remove it.
 It does not stop a session from reading its own log, which is what the shell
 guard is for.
 
-First version: the daemon is assumed to be always running.
-
 ### Starting a `.txt` over
 
 Delete (`rm`) or move away (`mv x.txt archive/`) the `.txt` of a session that is
 still running and the daemon continues in a fresh `.txt` that holds only what is
 written afterwards. If the daemon itself restarts, it renders the whole session
 again. A moved-away file loses its tag, so the daemon never touches it again.
+
+A finished session whose `.txt` is deleted or moved away is rendered again in
+full on the next scan (60 s). If an editor saves a live `.txt` by replacing the
+file, the new file is treated as yours and the daemon keeps writing the rest of
+that session into the old, no-longer-visible copy.
 
 ```sh
 launchctl print gui/$(id -u)/com.ghostty-session-log.daemon   # status
@@ -110,5 +115,11 @@ launchctl kickstart -k gui/$(id -u)/com.ghostty-session-log.daemon   # restart
   case the shell redraws them); the line you are still typing appears once you
   press Enter.
 - Daemon errors go to `~/ghostty-logs/daemon.err`.
-- Files use your default umask. Logs are never deleted automatically, and may
-  contain secrets you typed.
+- Do not `cat` a raw log in a live terminal: it replays the recorded escape
+  sequences (titles, clipboard writes). The guard only covers this session's own
+  log; use the `.txt` to read a log.
+- Files use your default umask. With the usual macOS `umask 022` they are
+  readable by other local users; run `umask 077` in the shell or
+  `chmod 600 ~/ghostty-logs/*` if they must stay private. Logs are never deleted
+  automatically, and may contain secrets you typed.
+- After changing the renderer, run `python3 test_ghostty_log.py`.

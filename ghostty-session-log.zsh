@@ -59,8 +59,8 @@ if [[ -n "$UNDER_LOGGING" && -o interactive ]]; then
         command "$cmd" "$@"
     }
     for _c in cat less more head tail grep rg sed awk bat vi vim nvim; do
-        # Skip names the user aliased: the alias target is not guarded.
-        (( $+aliases[$_c] )) || eval "function $_c() { _gsl_guard $_c \"\$@\"; }"
+        # Skip names the user aliased or already defined: their target is not guarded.
+        (( $+aliases[$_c] || $+functions[$_c] )) || eval "function $_c() { _gsl_guard $_c \"\$@\"; }"
     done
     unset _c
 fi

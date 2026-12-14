@@ -56,7 +56,7 @@ install_files() {
     umask 022
     mkdir -p "$TARGET_DIR"
 
-    for f in ghostty-session-log.zsh ghostty-log.py README.md install.sh; do
+    for f in ghostty-session-log.zsh ghostty-log.py test_ghostty_log.py README.md install.sh; do
         [ -f "$SRC_DIR/$f" ] || continue
         [ "$SRC_DIR/$f" = "$TARGET_DIR/$f" ] && continue
         cp -p "$SRC_DIR/$f" "$TARGET_DIR/$f"
@@ -129,16 +129,18 @@ remove_hook() {
 check_python() {
     if ! command -v python3 >/dev/null 2>&1; then
         say "warning: python3 not found; sessions will write raw logs only."
-        return 0
+        return 1
     fi
-    if ! python3 - "$TARGET_DIR/vendor" <<'PY'
+    if ! python3 - "$TARGET_DIR" <<'PY'
 import sys
-sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[1] + "/vendor")
 import pyte
 import wcwidth
+compile(open(sys.argv[1] + "/ghostty-log.py").read(), "ghostty-log.py", "exec")
 PY
     then
-        say "warning: python3 cannot import the bundled pyte/wcwidth."
+        say "warning: python3 cannot import the bundled pyte/wcwidth, or the renderer does not compile."
+        return 1
     fi
 }
 
@@ -211,8 +213,12 @@ if [ "$MODE" = install ]; then
     install_files
     zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
     add_hook
-    check_python
-    install_agent
+    if check_python; then
+        install_agent
+    else
+        say "warning: daemon not installed; sessions still record raw logs."
+        say "  install python3 (or fix the installed files) and run ./install.sh again."
+    fi
 
     say ""
     say "Done. Open a new Ghostty window to start recording."
