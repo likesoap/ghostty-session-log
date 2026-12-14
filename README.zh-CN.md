@@ -1,6 +1,6 @@
 # Ghostty 会话记录器（macOS）
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** | [Español](README.es.md)
 
 *译自英文 README，如有差异以英文版为准。*
 

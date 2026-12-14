@@ -56,7 +56,7 @@ install_files() {
     umask 022
     mkdir -p "$TARGET_DIR"
 
-    for f in ghostty-session-log.zsh ghostty-log.py test_ghostty_log.py README.md README.zh-CN.md install.sh; do
+    for f in ghostty-session-log.zsh ghostty-log.py test_ghostty_log.py README.md README.zh-CN.md README.es.md install.sh; do
         [ -f "$SRC_DIR/$f" ] || continue
         [ "$SRC_DIR/$f" = "$TARGET_DIR/$f" ] && continue
         cp -p "$SRC_DIR/$f" "$TARGET_DIR/$f"
