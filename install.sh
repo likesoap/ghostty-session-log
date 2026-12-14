@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or remove Ghostty session logging for the current user (macOS only).
 #
-#   ./install.sh              install / update (.zshrc hook + launchd agent running the renderer daemon)
+#   ./install.sh              install or update (zsh hook + launchd agent) and restart the daemon
 #   ./install.sh --uninstall  remove the agent, the .zshrc hook and the installed files
 #
 # Running the installer again is safe.
@@ -180,6 +180,8 @@ PLISTEOF
         n=$((n + 1)); [ "$n" -lt 5 ] || break; sleep 1
     done
     if launchctl print "$GUI/$LABEL" >/dev/null 2>&1; then
+        # An update must not leave the old process running: restart the job on the files just installed.
+        launchctl kickstart -k "$GUI/$LABEL" >/dev/null 2>&1 || :
         say "Started launchd agent $LABEL"
     else
         say "warning: could not start the agent. Sessions still record raw logs; render them with:"

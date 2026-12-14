@@ -20,11 +20,13 @@ macOS, Ghostty, zsh, `script(1)`, python3 (`pyte` and `wcwidth` are bundled in `
 ## Install / uninstall
 
 ```sh
-./install.sh              # install: adds a block to ~/.zshrc (backup is made) and starts the daemon
+./install.sh              # install or update: adds a block to ~/.zshrc (backup is made) and restarts the daemon
 ./install.sh --uninstall  # stop the daemon, remove the block and ~/ghostty-session-log; logs are kept
 ```
 
-Then open a new Ghostty window.
+Then open a new Ghostty window. Run `./install.sh` again after updating the
+files (for example after `git pull`): it copies them and restarts the running
+daemon, so no separate restart is needed.
 
 ## The daemon
 
