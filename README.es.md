@@ -24,7 +24,10 @@ metería el registro dentro de sí mismo y reproduciría sus secuencias de escap
 | Atributos extendidos, `chflags uappnd` | Estado y ancho por archivo; bloqueo de solo añadir en los registros sin procesar |
 | `sh` POSIX | `install.sh` |
 
-Requiere macOS, Ghostty y zsh; todo lo demás viene con macOS o con este repositorio.
+Requiere macOS, Ghostty, zsh y Python 3. El `python3` que trae macOS necesita las
+Command Line Tools de Xcode (`xcode-select --install`); sin Python 3 se siguen
+grabando los registros sin procesar, pero no se genera ningún `.txt`. Todo lo demás
+viene con macOS o con este repositorio.
 
 ## Cómo funciona
 
@@ -65,7 +68,8 @@ xattrs) siguen funcionando. El demonio y las demás ventanas están fuera del
 sandbox, y las sesiones pasadas no están en el perfil, así que siguen siendo legibles.
 
 Si falta `sandbox-exec`, la sesión arranca sin grabar y muestra un aviso, en lugar
-de grabar sin protección.
+de grabar sin protección. Lo mismo ocurre si no se puede escribir en la carpeta de
+registros (por ejemplo, porque está en un disco que no está montado).
 
 Límites: el sandbox solo cubre el árbol de procesos de la sesión; no es una
 frontera de seguridad completa. Los ayudantes de fuera (`open <archivo>`, tareas
@@ -88,11 +92,12 @@ Incluidos en este repositorio:
 | `vendor/` | pyte 0.8.2 y wcwidth 0.9.6 incluidos, con sus licencias |
 | `README.md`, `README.zh-CN.md`, `README.es.md` | Esta documentación |
 
-Generados en tu equipo (`<time>` es `YYYYmmdd_HHMMSS`):
+Generados en tu equipo (`<time>` es `YYYYmmdd_HHMMSS`; `~/ghostty-logs` es la carpeta de registros por defecto, ver [Carpeta de registros](#carpeta-de-registros)):
 
 | Ruta | Creado por | Notas |
 | --- | --- | --- |
-| `~/ghostty-session-log/` | `install.sh` | Copia instalada de los archivos incluidos; el hook y el demonio se ejecutan desde aquí |
+| `~/ghostty-session-log/` | `install.sh` | Copia de los archivos incluidos, o tu propio clon si clonaste en esta carpeta; el hook y el demonio se ejecutan desde aquí |
+| `~/ghostty-session-log/log-dir` | `install.sh` | La carpeta de registros; el hook la lee al iniciar cada sesión |
 | Bloque en `~/.zshrc` entre las marcas `# >>> Ghostty session logging >>>` | `install.sh` | Carga el hook |
 | `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | Copia de seguridad hecha antes de cada cambio en `.zshrc` |
 | `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | El agente de launchd |
@@ -100,21 +105,41 @@ Generados en tu equipo (`<time>` es `YYYYmmdd_HHMMSS`):
 | `~/ghostty-logs/ghostty_<time>_<pid>.txt` | Demonio | Transcripción en texto plano; xattr `com.ghostty-session-log.done` |
 | `~/ghostty-logs/daemon.err` | launchd | Errores del demonio |
 
-`./install.sh --uninstall` elimina la copia instalada, el bloque de `.zshrc` y el
-plist. Los registros y las copias de seguridad de `.zshrc` se conservan. Los
+`./install.sh --uninstall` detiene el demonio y elimina el plist, el bloque de
+`.zshrc` y `log-dir`. No borra ninguna carpeta: los archivos del programa en
+`~/ghostty-session-log`, los registros y las copias de seguridad de `.zshrc` se
+conservan. Los
 registros de versiones anteriores tienen un `_<token>` extra antes de la extensión
 y se siguen renderizando.
 
 ## Instalar / desinstalar
 
 ```sh
-./install.sh              # instala o actualiza: añade un bloque a ~/.zshrc (se hace copia de seguridad) y reinicia el demonio
-./install.sh --uninstall  # detiene el demonio, elimina el bloque y ~/ghostty-session-log; los registros se conservan
+./install.sh                  # instala o actualiza: añade un bloque a ~/.zshrc (se hace copia de seguridad) y reinicia el demonio
+./install.sh --log-dir DIR    # lo mismo, y graba las sesiones nuevas en DIR en lugar de ~/ghostty-logs
+./install.sh --uninstall      # detiene y elimina el demonio y el bloque; los archivos del programa y los registros se conservan
 ```
 
 Luego abre una nueva ventana de Ghostty. Vuelve a ejecutar `./install.sh` después de
-actualizar los archivos (por ejemplo, tras `git pull`): copia los archivos y reinicia
+actualizar los archivos (por ejemplo, tras `git pull`): los copia a
+`~/ghostty-session-log` (si tu clon es esa carpeta, se usan donde están) y reinicia
 el demonio en ejecución, así que no hace falta reiniciarlo por separado.
+
+### Carpeta de registros
+
+Los registros van a `~/ghostty-logs` salvo que elijas otra carpeta con `--log-dir`.
+La elección se guarda en `~/ghostty-session-log/log-dir` y se mantiene en las
+actualizaciones; el resto de este README escribe `~/ghostty-logs` para la carpeta en
+uso. La carpeta no puede estar dentro de `~/ghostty-session-log`, la carpeta del
+programa. La desinstalación olvida la elección, así que una instalación posterior
+vuelve a empezar en `~/ghostty-logs`.
+
+Cambiar la carpeta de una instalación existente afecta a las sesiones nuevas de
+Ghostty; las sesiones ya abiertas siguen escribiendo en la carpeta antigua. El
+instalador muestra un aviso, porque el demonio reiniciado solo vigila la carpeta
+nueva: el `.txt` de las sesiones que siguen abiertas en la antigua deja de
+actualizarse y sus registros sin procesar se desbloquean. Los registros existentes
+no se mueven.
 
 ## El demonio
 

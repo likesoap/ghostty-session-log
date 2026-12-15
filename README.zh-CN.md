@@ -22,7 +22,9 @@
 | 扩展属性、`chflags uappnd` | 每个文件的状态和宽度；raw 日志的仅追加锁 |
 | POSIX `sh` | `install.sh` |
 
-需要 macOS、Ghostty 和 zsh；其余组件都随 macOS 或本仓库提供。
+需要 macOS、Ghostty、zsh 和 Python 3。macOS 自带的 `python3` 需要先安装 Xcode
+命令行工具（`xcode-select --install`）；没有 Python 3 时仍会记录 raw 日志，但不会
+生成 `.txt`。其余组件都随 macOS 或本仓库提供。
 
 ## 工作原理
 
@@ -58,7 +60,7 @@ launchd
 中，因此仍可正常读取。
 
 如果没有 `sandbox-exec`，会话照常启动但不记录，并打印一条警告，而不是在无防护的
-情况下记录。
+情况下记录。日志目录无法写入时（例如位于未挂载的磁盘上）也是如此。
 
 限制：沙盒只约束本会话的进程树，不是完整的安全边界。沙盒外的辅助程序
 （`open <file>`、launchd 任务、`osascript`）仍能读取日志；它们不会向 PTY 输出，
@@ -79,11 +81,12 @@ launchd
 | `vendor/` | 内置的 pyte 0.8.2 和 wcwidth 0.9.6，附带各自的许可证 |
 | `README.md`、`README.zh-CN.md`、`README.es.md` | 本文档 |
 
-在你的机器上生成的文件（`<time>` 为 `YYYYmmdd_HHMMSS`）：
+在你的机器上生成的文件（`<time>` 为 `YYYYmmdd_HHMMSS`；`~/ghostty-logs` 是默认日志目录，见[日志目录](#日志目录)）：
 
 | 路径 | 由谁创建 | 说明 |
 | --- | --- | --- |
-| `~/ghostty-session-log/` | `install.sh` | 提供文件的安装副本；hook 和守护进程从这里运行 |
+| `~/ghostty-session-log/` | `install.sh` | 提供文件的副本；如果你直接克隆到这个目录，它就是你的克隆本身。hook 和守护进程从这里运行 |
+| `~/ghostty-session-log/log-dir` | `install.sh` | 日志目录；hook 在每个会话启动时读取 |
 | `~/.zshrc` 中 `# >>> Ghostty session logging >>>` 标记之间的配置段 | `install.sh` | 加载 hook |
 | `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | 每次修改 `.zshrc` 前的备份 |
 | `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | launchd 代理 |
@@ -91,18 +94,32 @@ launchd
 | `~/ghostty-logs/ghostty_<time>_<pid>.txt` | 守护进程 | 纯文本记录；扩展属性 `com.ghostty-session-log.done` |
 | `~/ghostty-logs/daemon.err` | launchd | 守护进程错误输出 |
 
-`./install.sh --uninstall` 会删除安装副本、`.zshrc` 配置段和 plist，保留日志和
-`.zshrc` 备份。旧版本的日志在扩展名前多一个 `_<token>`，仍会被正常渲染。
+`./install.sh --uninstall` 会停止守护进程，删除 plist、`.zshrc` 配置段和 `log-dir`，但不删除
+任何目录：`~/ghostty-session-log` 中的程序文件、日志和 `.zshrc` 备份都会保留。
+旧版本的日志在扩展名前多一个 `_<token>`，仍会被正常渲染。
 
 ## 安装 / 卸载
 
 ```sh
-./install.sh              # 安装或更新：向 ~/.zshrc 添加一段配置（会先备份）并重启守护进程
-./install.sh --uninstall  # 停止守护进程，移除配置段和 ~/ghostty-session-log；日志保留
+./install.sh                  # 安装或更新：向 ~/.zshrc 添加一段配置（会先备份）并重启守护进程
+./install.sh --log-dir DIR    # 同上，并把新会话记录到 DIR 而不是 ~/ghostty-logs
+./install.sh --uninstall      # 停止并移除守护进程，移除配置段；程序文件和日志保留
 ```
 
 然后打开一个新的 Ghostty 窗口。更新文件后（例如 `git pull` 之后）再次运行
-`./install.sh`：它会复制文件并重启正在运行的守护进程，不需要单独重启。
+`./install.sh`：它会把文件复制到 `~/ghostty-session-log`（如果你的克隆就是这个目录，
+则直接使用原文件）并重启正在运行的守护进程，不需要单独重启。
+
+### 日志目录
+
+日志默认写入 `~/ghostty-logs`，可以用 `--log-dir` 另选目录。所选目录保存在
+`~/ghostty-session-log/log-dir`，之后的更新会沿用；本文其余部分用 `~/ghostty-logs`
+指代当前使用的目录。该目录不能位于程序目录 `~/ghostty-session-log` 之内。卸载会
+清除这个选择，之后重新安装时从 `~/ghostty-logs` 开始。
+
+对已有安装更改目录后，新的 Ghostty 会话才会使用新目录；已经打开的会话继续写入旧
+目录。安装脚本会打印警告，因为重启后的守护进程只监视新目录：旧目录中仍在运行的会话
+的 `.txt` 不再更新，那里的 raw 日志也会解锁。已有日志不会被移动。
 
 ## 守护进程
 

@@ -8,19 +8,23 @@
 
 # --- Record the raw log inside a sandbox that cannot read this session's logs ---
 if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
+    # The log folder chosen by install.sh --log-dir; read at every session start.
     LOG_DIR="$HOME/ghostty-logs"
-    mkdir -p "$LOG_DIR"
+    [[ -s "$HOME/ghostty-session-log/log-dir" ]] && LOG_DIR=$(<"$HOME/ghostty-session-log/log-dir")
 
     # Fail closed: recording without the sandbox would let the session read (and replay) its own log.
-    if (( $+commands[sandbox-exec] )); then
-        export UNDER_LOGGING=1
+    CURRENT_GHOSTTY_LOG=
+    if (( $+commands[sandbox-exec] )) && mkdir -p "$LOG_DIR" 2>/dev/null; then
         # `: >` truncates, so never reuse an existing name.
         while :; do
             CURRENT_GHOSTTY_LOG="$LOG_DIR/ghostty_$(date +%Y%m%d_%H%M%S)_$$.raw.log"
             [[ -e "$CURRENT_GHOSTTY_LOG" ]] || break
             sleep 1
         done
-        : > "$CURRENT_GHOSTTY_LOG"
+    fi
+    # Check the file can be created: if script cannot open it, it exits and the window closes.
+    if [[ -n "$CURRENT_GHOSTTY_LOG" ]] && : > "$CURRENT_GHOSTTY_LOG" 2>/dev/null; then
+        export UNDER_LOGGING=1
         # Width for the renderer, kept as an attribute of the raw log (no extra file; it stays with the log).
         (( ${COLUMNS:-0} > 0 )) && zmodload zsh/attr 2>/dev/null && zsetattr "$CURRENT_GHOSTTY_LOG" com.ghostty-session-log.cols "$COLUMNS"
 
@@ -33,7 +37,7 @@ if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
             script -q -F "$CURRENT_GHOSTTY_LOG"
     fi
 
-    print -u2 'ghostty-session-log: sandbox-exec unavailable or failed to start; recording disabled.'
+    print -u2 "ghostty-session-log: recording disabled (no sandbox-exec, or cannot write to $LOG_DIR)."
 fi
 
 [[ -n "$UNDER_LOGGING" ]] && stty erase '^?'  # backspace inside script's PTY

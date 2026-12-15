@@ -1,8 +1,9 @@
 #!/bin/sh
 # Install or remove Ghostty session logging for the current user (macOS only).
 #
-#   ./install.sh              install or update (zsh hook + launchd agent) and restart the daemon
-#   ./install.sh --uninstall  remove the agent, the .zshrc hook and the installed files
+#   ./install.sh                  install or update (zsh hook + launchd agent) and restart the daemon
+#   ./install.sh --log-dir DIR    same, and record new sessions to DIR (default ~/ghostty-logs; kept on updates)
+#   ./install.sh --uninstall      stop the agent and remove it and the .zshrc hook; program files and logs are kept
 #
 # Running the installer again is safe.
 
@@ -10,7 +11,7 @@ set -eu
 
 SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 TARGET_DIR="$HOME/ghostty-session-log"
-LOG_DIR="$HOME/ghostty-logs"
+LOG_DIR_FILE="$TARGET_DIR/log-dir"  # read by the zsh hook at every session start
 ZSHRC="$HOME/.zshrc"
 MARK_BEGIN="# >>> Ghostty session logging >>>"
 MARK_END="# <<< Ghostty session logging <<<"
@@ -19,27 +20,66 @@ LABEL="com.ghostty-session-log.daemon"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 GUI="gui/$(id -u)"
 
-MODE=install
-case "${1:-}" in
-    "") ;;
-    --uninstall) MODE=uninstall ;;
-    -h|--help)
-        printf 'Usage: %s [--uninstall]\n' "$0"
-        exit 0
-        ;;
-    *)
-        printf 'Unknown argument: %s\n' "$1" >&2
-        exit 2
-        ;;
-esac
-
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+MODE=install
+NEW_LOG_DIR=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --uninstall) MODE=uninstall ;;
+        --log-dir)
+            [ $# -ge 2 ] || die "--log-dir needs a folder."
+            NEW_LOG_DIR=$2
+            shift
+            ;;
+        --log-dir=*) NEW_LOG_DIR=${1#--log-dir=} ;;
+        -h|--help)
+            printf 'Usage: %s [--log-dir DIR] | --uninstall\n' "$0"
+            exit 0
+            ;;
+        *)
+            printf 'Unknown argument: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+[ "$MODE" = install ] || [ -z "$NEW_LOG_DIR" ] || die "--log-dir cannot be used with --uninstall."
 
 [ "$(uname -s)" = Darwin ] || die "This solution is macOS-only."
 [ -n "${HOME:-}" ] || die "HOME is not set."
 command -v zsh >/dev/null 2>&1 || die "zsh not found."
 command -v script >/dev/null 2>&1 || die "script(1) not found."
+
+# The folder in use now: the one saved by an earlier install, else the default.
+OLD_LOG_DIR="$HOME/ghostty-logs"
+if [ -s "$LOG_DIR_FILE" ]; then OLD_LOG_DIR=$(cat "$LOG_DIR_FILE"); fi
+LOG_DIR=$OLD_LOG_DIR
+
+# Turn --log-dir into an absolute, resolved path, creating the folder.
+resolve_log_dir() {
+    d=$1
+    case "$d" in "~") d=$HOME ;; "~/"*) d=$HOME/${d#"~/"} ;; esac
+    case "$d" in
+        "") die "--log-dir is empty." ;;
+        *'
+'*|*'&'*|*'<'*|*'>'*) die "--log-dir must not contain a newline or & < > (it goes into the launchd plist): $d" ;;
+    esac
+    mkdir -p "$d" || die "cannot create the log folder $d"
+    d=$(CDPATH= cd -- "$d" && pwd -P) || die "cannot open the log folder $1"
+    # Keep logs out of the program folder (and out of its git checkout, when installed from one).
+    home=$(CDPATH= cd -- "$HOME" && pwd -P)
+    case "$d/" in
+        "$home/ghostty-session-log/"*|"$TARGET_DIR/"*) die "the log folder must not be inside the program folder $TARGET_DIR." ;;
+    esac
+    printf '%s\n' "$d"
+}
+
+unlock_logs() {
+    # The daemon unlocks on a clean stop; this covers a crash. Raw logs must never stay undeletable.
+    find "$1" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
+}
 
 backup_zshrc() {
     [ -f "$ZSHRC" ] || return 0
@@ -68,6 +108,7 @@ install_files() {
     fi
 
     chmod +x "$TARGET_DIR/install.sh" 2>/dev/null || :
+    printf '%s\n' "$LOG_DIR" > "$LOG_DIR_FILE"
     say "Installed files in $TARGET_DIR"
 }
 
@@ -191,29 +232,35 @@ PLISTEOF
 
 remove_agent() {
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
-    # The daemon unlocks on a clean stop; this covers a crash. Raw logs must never stay undeletable.
-    find "$LOG_DIR" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
+    unlock_logs "$LOG_DIR"
     if [ -f "$PLIST" ]; then
         rm -f "$PLIST"
         say "Removed launchd agent $LABEL"
     fi
 }
 
-remove_files() {
-    if [ "$SRC_DIR" = "$TARGET_DIR" ]; then
-        say "The program directory is the folder containing this installer."
-        say "Remove it manually after this script exits:"
-        say "  rm -rf \"$TARGET_DIR\""
-    elif [ -d "$TARGET_DIR" ]; then
-        rm -rf "$TARGET_DIR"
-        say "Removed $TARGET_DIR"
-    fi
+forget_log_dir() {
+    # The program folder is never deleted (it may be your git checkout); only the saved log folder is forgotten.
+    rm -f "$LOG_DIR_FILE"
+    say "Program files were kept in $TARGET_DIR (delete them yourself if no longer needed)."
     say "Logs were kept in $LOG_DIR (delete manually if no longer needed)."
 }
 
 if [ "$MODE" = install ]; then
     command -v sandbox-exec >/dev/null 2>&1 ||
         say "warning: sandbox-exec not found; new sessions will NOT be recorded (the hook fails closed)."
+    if [ -n "$NEW_LOG_DIR" ]; then
+        LOG_DIR=$(resolve_log_dir "$NEW_LOG_DIR")
+    fi
+    MOVED=
+    if [ "$LOG_DIR" != "$OLD_LOG_DIR" ] && { [ -f "$PLIST" ] || [ -s "$LOG_DIR_FILE" ]; }; then
+        MOVED=1
+        say "warning: the log folder changes from $OLD_LOG_DIR to $LOG_DIR."
+        say "  - New Ghostty sessions record to the new folder; sessions already open keep writing to the old one."
+        say "  - The daemon is restarted and watches only the new folder: the .txt of sessions still open"
+        say "    in the old folder stops updating, and raw logs there are no longer locked."
+        say "  - Existing logs are not moved."
+    fi
     install_files
     zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
     add_hook
@@ -223,6 +270,7 @@ if [ "$MODE" = install ]; then
         say "warning: daemon not installed; sessions still record raw logs."
         say "  install python3 (or fix the installed files) and run ./install.sh again."
     fi
+    if [ -n "$MOVED" ]; then unlock_logs "$OLD_LOG_DIR"; fi
 
     say ""
     say "Done. Open a new Ghostty window to start recording."
@@ -232,7 +280,7 @@ if [ "$MODE" = install ]; then
 else
     remove_agent
     remove_hook
-    remove_files
+    forget_log_dir
     say ""
     say "Done. Open a new Ghostty window to stop recording new sessions."
     say "Existing windows keep recording until they are closed."

@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 .DS_Store
 NOTES-*.md
+# written by install.sh when it runs from this folder (the chosen log folder)
+/log-dir
