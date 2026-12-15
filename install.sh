@@ -212,6 +212,8 @@ remove_files() {
 }
 
 if [ "$MODE" = install ]; then
+    command -v sandbox-exec >/dev/null 2>&1 ||
+        say "warning: sandbox-exec not found; new sessions will NOT be recorded (the hook fails closed)."
     install_files
     zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
     add_hook

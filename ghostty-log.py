@@ -3,7 +3,8 @@
 
   ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
-One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log is a job: it is
+One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log gets a
+Session in that process (no job per file): it is
 replayed from byte 0 into BASE.txt and followed while the session's pid lives. The xattr
 com.ghostty-session-log.done on BASE.txt holds its state:
   - "rendering": being written, or the daemon died mid-render: rendered again from byte 0
@@ -271,6 +272,7 @@ CHUNK = 65536       # bytes read per session per turn, so one busy session canno
 IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
 DEFAULT_COLS = 200  # used when the raw log has no width attribute
 APP = os.environ.get("GSL_APP", "ghostty")  # name of the terminal app's process (tests use a stand-in)
+# The optional _<8 hex> suffix is the session token of older versions; new names end at the pid.
 NAME_RE = re.compile(r"^ghostty_\d{8}_\d{6}_(\d+)(?:_[0-9a-f]{8})?\.raw\.log$")
 
 

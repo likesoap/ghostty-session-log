@@ -2,22 +2,104 @@
 
 **English** | [简体中文](README.zh-CN.md) | [Español](README.es.md)
 
-Records every interactive Ghostty (zsh) session. Two single-purpose parts:
+## Purpose
 
-| Part | Only job |
+Keep a complete record of every interactive Ghostty (zsh) session: a raw
+capture of the terminal stream and a clean plain-text transcript, written live.
+A session can never read its own log, so its log is never printed back into the
+terminal that is being recorded (which would feed the log into itself and replay
+its escape sequences).
+
+## Tech stack
+
+| Piece | Used for |
 | --- | --- |
-| `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>_<token>.raw.log`, and stop the current session from reading its own logs (raw and text). |
-| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<token>.txt` next to it, live while the session runs. Never modifies the raw log. |
+| zsh | The hook, sourced from `~/.zshrc`, that starts recording |
+| `script(1)` | Records every byte of the terminal (PTY) stream |
+| `sandbox-exec` (macOS Seatbelt) | Keeps the recorded session from reading its own logs |
+| Python 3 + [pyte](https://github.com/selectel/pyte) + [wcwidth](https://github.com/jquast/wcwidth) | The daemon that renders raw logs to text; pyte and wcwidth are bundled in `vendor/` |
+| launchd, kqueue | Keep the daemon running; wake it only when something happens |
+| Extended attributes, `chflags uappnd` | Per-file state and width; append-only lock on raw logs |
+| POSIX `sh` | `install.sh` |
 
-The random token is in every file name of a session; the guard matches on it.
-Past sessions have other tokens and stay readable.
+Requires macOS, Ghostty and zsh; everything else ships with macOS or with this
+repository.
 
-The guard is best-effort, not a security boundary (scripts, subprocesses and
-copies bypass it). `open <file>` is allowed because it does not print into the PTY.
+## How it works
 
-## Requirements
+```
+Ghostty
+└─ zsh (runs the hook, not sandboxed)
+   └─ exec sandbox-exec … script -q -F <raw log>   same pid, now sandboxed
+      └─ zsh (the shell you type in)                inherits the sandbox
+launchd
+└─ ghostty-log.py daemon                           outside the sandbox: reads raw, writes .txt
+```
 
-macOS, Ghostty, zsh, `script(1)`, python3 (`pyte` and `wcwidth` are bundled in `vendor/`).
+1. A new Ghostty window starts zsh, which sources the hook. The hook creates
+   `~/ghostty-logs/ghostty_<time>_<pid>.raw.log` and stores the window width on
+   it as an extended attribute.
+2. The hook replaces itself (`exec`) with `script` running under `sandbox-exec`.
+   `script` records the whole terminal stream, control sequences included, into
+   the raw log, and starts the shell you work in.
+3. The daemon, a launchd agent outside the session, follows every raw log
+   read-only, replays it through a terminal emulator (pyte) and writes the
+   visible text to `ghostty_<time>_<pid>.txt` next to it while the session runs.
+
+The sandbox profile is built per session and denies reading exactly two files,
+by resolved absolute path (Seatbelt matches resolved paths; `/tmp` is
+`/private/tmp`): this session's raw log and its `.txt`.
+
+```scheme
+(version 1)
+(allow default)
+(deny file-read-data (literal (param "gsl_raw")) (literal (param "gsl_txt")))
+```
+
+Every process started in the session inherits it, so `cat`, redirections,
+absolute paths, subshells and interpreters all fail with "Operation not
+permitted". Writing (`script` appends to the raw log) and metadata (`stat`,
+xattrs) still work. The daemon and other windows are outside the sandbox, and
+past sessions are not in the profile, so they stay readable.
+
+If `sandbox-exec` is missing, the session starts without recording and prints a
+warning, rather than recording unprotected.
+
+Limits: the sandbox only covers the session's own process tree; it is not a full
+security boundary. Helpers outside it (`open <file>`, launchd jobs, `osascript`)
+can still read the log; they do not print into the PTY, so there is no feedback
+loop. A hard link to the log made before the session started is not covered (the
+rule matches paths, not inodes). Apple marks `sandbox-exec` as deprecated; if it
+is removed, recording stops as described above.
+
+## Files
+
+Shipped in this repository:
+
+| File | What it is |
+| --- | --- |
+| `ghostty-session-log.zsh` | The zsh hook: creates the raw log and starts the sandboxed `script` |
+| `ghostty-log.py` | The renderer daemon (`ghostty-log.py daemon [--once] [LOG_DIR]`) |
+| `install.sh` | Installs, updates and uninstalls |
+| `test_ghostty_log.py` | Self-checks for the renderer, the `.txt` states and the sandbox profile |
+| `vendor/` | Bundled pyte 0.8.2 and wcwidth 0.9.6, with their licenses |
+| `README.md`, `README.zh-CN.md`, `README.es.md` | This documentation |
+
+Generated on your machine (`<time>` is `YYYYmmdd_HHMMSS`):
+
+| Path | Created by | Notes |
+| --- | --- | --- |
+| `~/ghostty-session-log/` | `install.sh` | Installed copy of the shipped files; the hook and daemon run from here |
+| Block in `~/.zshrc` between `# >>> Ghostty session logging >>>` markers | `install.sh` | Sources the hook |
+| `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | Backup made before each `.zshrc` change |
+| `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | The launchd agent |
+| `~/ghostty-logs/ghostty_<time>_<pid>.raw.log` | Hook + `script` | One per session; xattr `com.ghostty-session-log.cols`; append-only while Ghostty runs |
+| `~/ghostty-logs/ghostty_<time>_<pid>.txt` | Daemon | Plain-text transcript; xattr `com.ghostty-session-log.done` |
+| `~/ghostty-logs/daemon.err` | launchd | Daemon errors |
+
+`./install.sh --uninstall` removes the installed copy, the `.zshrc` block and the
+plist. The logs and the `.zshrc` backups are kept. Logs from older versions have
+an extra `_<token>` before the extension and are still rendered.
 
 ## Install / uninstall
 
@@ -35,9 +117,10 @@ daemon, so no separate restart is needed.
 `install.sh` writes `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist`
 and starts it; launchd keeps it running and restarts it after a crash or login.
 
-- Every `*.raw.log` is a job. It is rendered from the start and followed while
-  its session runs, so sessions that open and close within a second, or while
-  the daemon was stopped, are rendered as soon as it looks again.
+- The one daemon process handles every `*.raw.log` itself; there is no
+  separate job per file. It renders each raw log from the start and follows it
+  while its session runs, so sessions that open and close within a second, or
+  while the daemon was stopped, are rendered as soon as it looks again.
 - The daemon sleeps in kqueue: it wakes only when a session writes, a session's
   process exits or a file appears in `~/ghostty-logs`, so idle sessions cost no CPU.
 - Each `.txt` carries its state in an extended attribute (`xattr -l file`
@@ -59,36 +142,23 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
 
 ### Locked raw logs
 
-While Ghostty is running, the daemon marks every `*.raw.log` append-only
-(`chflags uappnd`, shown as `uappnd` by `ls -lO`). The recording keeps growing, but
-`rm`, `mv` (also moving to the Trash) and truncating (`: > file`) fail with
-"Operation not permitted". Reading is not affected. Only raw logs are locked; the
-`.txt` files stay freely deletable and editable.
+Purpose: the raw log is the only full copy of a session, and once it is deleted
+it cannot be recovered. The lock stops a live recording from being deleted,
+moved or emptied by accident. The sandbox does not cover this, because it only
+blocks reading. Only raw logs are locked; `.txt` files stay free to edit and
+delete.
 
-The lock belongs to the daemon, so it only exists while the daemon is running.
-It watches the Ghostty process (found by name) and sets or clears the locks:
+How: while Ghostty runs, the daemon sets the append-only flag
+(`chflags uappnd`; `ls -lO` shows `uappnd`) on every `*.raw.log`. `script` can
+keep appending, but `rm`, `mv` (also to the Trash) and truncating (`: > file`)
+fail with "Operation not permitted". The daemon finds Ghostty by name and uses
+kqueue to notice when it exits.
 
 | Situation | Raw logs |
 | --- | --- |
-| Ghostty is running and the daemon is running | **Locked**: all of them, old sessions too |
-| A new session starts | Locked after its first output (see below) |
-| A tab or window is closed | Stays locked; the lock follows the app, not the tab |
-| **Ghostty exits** (quit or crash) | **All unlocked** at once |
-| The daemon starts while Ghostty is not running | All unlocked (this repairs locks left by a daemon that died) |
-| The daemon starts while Ghostty is running | All locked |
-| The daemon is stopped normally (`launchctl bootout`, uninstall, logout) | All unlocked before it exits |
-| The daemon is killed (`kill -9`) or crashes | Locks stay until launchd restarts it and the rules above apply again |
-| The daemon is not installed or not running | Nothing is locked or rendered |
-| `./install.sh --uninstall` | All unlocked |
-
-A live session's log is locked only once its first output has arrived:
-`script` truncates the file when it opens it, and the flag would make that fail
-and the tab would not start.
-
-To get at a log early, run `chflags nouappnd ~/ghostty-logs/*.raw.log`, or quit
-Ghostty. The lock only guards against accidents; the owner can always remove it.
-It does not stop a session from reading its own log, which is what the shell
-guard is for.
+| Ghostty is running | All locked, old sessions too. A new session's log is locked after its first output, because `script` truncates the file when it opens it |
+| Ghostty quits or crashes | All unlocked at once. To unlock sooner, run `chflags nouappnd ~/ghostty-logs/*.raw.log` |
+| The daemon stops (normally, or by `./install.sh --uninstall`) | All unlocked before it exits. If it is killed, the locks stay until launchd restarts it |
 
 ### Starting a `.txt` over
 
@@ -120,10 +190,9 @@ launchctl kickstart -k gui/$(id -u)/com.ghostty-session-log.daemon   # restart
   press Enter.
 - Daemon errors go to `~/ghostty-logs/daemon.err`.
 - Do not `cat` a raw log in a live terminal: it replays the recorded escape
-  sequences (titles, clipboard writes). The guard only covers this session's own
-  log; use the `.txt` to read a log.
+  sequences (titles, clipboard writes). The sandbox only covers this session's own
+  logs; use the `.txt` to read a log.
 - Files use your default umask. With the usual macOS `umask 022` they are
   readable by other local users; run `umask 077` in the shell or
   `chmod 600 ~/ghostty-logs/*` if they must stay private. Logs are never deleted
   automatically, and may contain secrets you typed.
-- After changing the renderer, run `python3 test_ghostty_log.py`.
