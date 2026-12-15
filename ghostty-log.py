@@ -3,7 +3,7 @@
 
   ghostty-log.py daemon [--once] [LOG_DIR]   render every session in LOG_DIR with one process
 
-One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each *.raw.log is a job: it is
+One process (a launchd agent, see install.sh) serves all sessions and sleeps in kqueue between events. Each incomplete *.raw.log is a job: it is
 replayed from byte 0 into BASE.txt and followed while the session's pid lives. The xattr
 com.ghostty-session-log.done on BASE.txt holds its state:
   - "rendering": being written, or the daemon died mid-render: rendered again from byte 0
@@ -12,11 +12,14 @@ com.ghostty-session-log.done on BASE.txt holds its state:
 Sessions that start and end between two scans, or while the daemon was down, are rendered the
 next time it looks. The width is the xattr com.ghostty-session-log.cols on the raw log (set by the shell), else 200.
 
-While the terminal app (Ghostty) runs, every raw log is append-only (chflags uappnd): the recording can
-grow but rm, mv and truncating are refused. When the app exits the daemon unlocks them all again, and a
-daemon that starts without the app running clears stale locks. The daemon must be running for this.
-Delete or move a session's .txt while it is rendering and the daemon continues into a fresh .txt with
-only what comes after (if the daemon itself restarts it renders the whole session again).
+Delete or move a session's .txt and the daemon renders that raw log from byte 0 into a fresh .txt,
+for a live session as well as a finished one. If the path exists again (an editor replaced it),
+that is the user's file and is left alone. If the daemon itself restarts, live sessions are
+rendered again from byte 0.
+
+While a session records, its own shell marks the raw log append-only (chflags uappnd); the daemon
+does not manage raw locks. The shell clears the flag on exit, and a new session clears flags left by
+dead pids.
 
 Only reads the raw log; never modifies it. Known limits:
   - full-screen programs (vim, less, top) become one marker line; see the raw log
@@ -31,8 +34,6 @@ import os
 import re
 import select
 import signal
-import stat
-import subprocess
 import sys
 import time
 import traceback
@@ -268,9 +269,7 @@ def alive(pid):
 RESCAN = 60         # safety directory rescan; new files normally arrive as a kqueue event
 IDLE_FLUSH = 0.5    # silence after output before the line being edited is written too
 CHUNK = 65536       # bytes read per session per turn, so one busy session cannot starve the rest
-IDLE_DONE = 600     # pid alive but log silent this long: check that the pid is still `script` (pid reuse)
 DEFAULT_COLS = 200  # used when the raw log has no width attribute
-APP = os.environ.get("GSL_APP", "ghostty")  # name of the terminal app's process (tests use a stand-in)
 NAME_RE = re.compile(r"^ghostty_\d{8}_\d{6}_(\d+)(?:_[0-9a-f]{8})?\.raw\.log$")
 
 
@@ -288,26 +287,6 @@ def read_cols(path):
         return min(max(int(get_tag(path, COLS_ATTR)), 20), 1000)
     except (TypeError, ValueError):  # no attribute (None) or garbage
         return DEFAULT_COLS
-
-
-def migrate_cols(log_dir):
-    """Older versions kept the width in BASE.cols. Move it onto the raw log and drop orphans."""
-    for name in os.listdir(log_dir):
-        if not name.endswith(".cols"):
-            continue
-        cols, raw = os.path.join(log_dir, name), os.path.join(log_dir, name[:-5] + ".raw.log")
-        try:
-            if os.path.exists(raw) and get_tag(raw, COLS_ATTR) is None:
-                with open(cols) as f:
-                    set_tag(raw, str(int(f.read().strip())), COLS_ATTR)  # an append-only log still takes attributes
-            os.remove(cols)
-        except (OSError, ValueError):
-            traceback.print_exc()  # keep the file: it is still the only copy of the width
-
-
-def is_script(pid):
-    out = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True).stdout
-    return os.path.basename(out.strip()) == "script"
 
 
 # macOS xattr calls (Python's os.*xattr functions are Linux-only).
@@ -355,20 +334,12 @@ def stamp(path):
 def complete(path):
     """True when the session needs no rendering (see module docstring)."""
     txt = base_of(path) + ".txt"
-    if os.path.exists(base_of(path) + ".live.txt"):
-        return False  # left by the previous version while it rendered: ours, redo
     if not os.path.exists(txt):
         return False
     tag = get_tag(txt)
     if tag is not None:
         return tag == stamp(path)  # "rendering", or the raw log grew after it was done: render again
-    st = os.stat(txt)
-    if st.st_size == 0:
-        return False  # created but not tagged yet when the daemon stopped
-    pid = pid_of(path)
-    if st.st_mtime_ns == os.stat(path).st_mtime_ns and not (pid and alive(pid)):
-        set_tag(txt, stamp(path))  # marked complete by an older version (mtime copy): adopt it
-    return True  # untagged .txt was edited by the user: keep it
+    return os.stat(txt).st_size > 0  # untagged .txt was edited by the user: keep it
 
 
 def prune_skip(skip, names, log_dir):
@@ -377,65 +348,11 @@ def prune_skip(skip, names, log_dir):
             and os.path.exists(base_of(os.path.join(log_dir, n)) + ".txt")}
 
 
-def set_lock(path, on):
-    """Append-only flag: the recording can still grow, but rm, mv and truncating are refused."""
-    try:
-        flags = os.stat(path).st_flags
-        want = flags | stat.UF_APPEND if on else flags & ~stat.UF_APPEND
-        if want != flags:
-            os.chflags(path, want)
-    except FileNotFoundError:  # the file vanished
-        pass
-    except OSError:  # a failed lock is a privacy regression, not something to hide
-        traceback.print_exc()
-
-
-def lockable(path):
-    """A live session's log is locked only after `script` wrote to it: its open() truncates, which the flag refuses."""
-    pid = pid_of(path)
-    try:
-        return os.path.getsize(path) > 0 or not (pid and alive(pid))
-    except OSError:
-        return False
-
-
-class App:
-    """The terminal app. While it runs the raw logs are locked; when it exits they are all unlocked."""
-
-    def __init__(self, kq, log_dir):
-        self.kq, self.dir, self.pids = kq, log_dir, set()
-
-    def look(self):
-        """Find running app processes (one ps call) and watch them. True if the app was not known to run before."""
-        was_up = bool(self.pids)
-        out = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            pid, _, comm = line.strip().partition(" ")
-            if pid.isdigit() and os.path.basename(comm.strip()) == APP and int(pid) not in self.pids:
-                try:
-                    self.kq.control([select.kevent(int(pid), select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                                                   select.KQ_NOTE_EXIT)], 0)
-                    self.pids.add(int(pid))
-                except OSError:  # gone already
-                    pass
-        return bool(self.pids) and not was_up
-
-    def lock_all(self, on):
-        try:
-            names = os.listdir(self.dir)
-        except OSError:
-            return
-        for name in names:
-            if name.endswith(".raw.log"):
-                path = os.path.join(self.dir, name)
-                set_lock(path, on and lockable(path))
-
-
 class Session:
     """One raw log rendered into BASE.txt, tagged "rendering" until done. Always starts at byte 0."""
 
     def __init__(self, path, kq):
-        self.path, self.pid, self.kq, self.locked = path, pid_of(path), kq, False
+        self.path, self.pid, self.kq = path, pid_of(path), kq
         self.txt = base_of(path) + ".txt"
         self.f = open(path, "rb")
         # Watch before the first read: a write that lands after our last read is still reported.
@@ -449,13 +366,8 @@ class Session:
             except OSError:  # ESRCH: the session already ended
                 self.exited = True
         self._open_txt()
-        try:
-            os.remove(base_of(path) + ".live.txt")  # left by the previous version
-        except FileNotFoundError:
-            pass
         self._r = None  # built on first use: the shell sets the width attribute just after it creates the empty log
         self.last, self.pending = time.monotonic(), False
-        self.recheck, self.trusted = 0.0, False
 
     @property
     def r(self):
@@ -478,7 +390,7 @@ class Session:
         self.out = os.fdopen(fd, "w", encoding="utf-8")
 
     def text_gone(self):
-        """The .txt was deleted or moved away: carry on in a fresh file holding only what comes next.
+        """The .txt was deleted or moved away: replay the raw log from byte 0 into a fresh file.
         If the path exists again an editor replaced it: that is the user's file, and ours is left as an orphan."""
         if os.path.exists(self.txt):
             return
@@ -487,28 +399,23 @@ class Session:
             self._open_txt(exclusive=True)
         except OSError:
             return
-        old.flush()
-        clear_tag(old.fileno())  # a moved-away copy is no longer ours: untagged = hands off
-        old.close()
+        try:
+            old.flush()
+        finally:
+            clear_tag(old.fileno())  # a moved-away copy is no longer ours: untagged = hands off
+            old.close()
+        self.f.seek(0)
+        self._r = None
+        self.last, self.pending = time.monotonic(), False
 
-    def running(self, now):
-        if self.exited or not alive(self.pid):
-            return False
-        if self.trusted or now - self.last < IDLE_DONE:  # also covers the moment before the shell exec()s script
-            return True
-        # Silent this long: the pid may belong to another process now (the session ended while we were down).
-        # Once it is seen as `script`, the NOTE_EXIT watch is on the right process and reports its end.
-        if now >= self.recheck:
-            self.trusted, self.recheck = is_script(self.pid), now + 60
-        return self.trusted
+    def running(self):
+        return not self.exited and alive(self.pid)
 
     def deadline(self):
         """When this session needs a step even if no event arrives."""
         if self.pending:
             return self.last + IDLE_FLUSH
-        if self.trusted:
-            return float("inf")
-        return max(self.last + IDLE_DONE, self.recheck)
+        return float("inf")
 
     def step(self):
         """Render one chunk. Returns (finished, got_data)."""
@@ -519,7 +426,7 @@ class Session:
             self.out.flush()  # tail -f / editors see it per chunk
             self.last, self.pending = now, True
             return False, True
-        if self.running(now):
+        if self.running():
             if self.pending and now - self.last >= IDLE_FLUSH:
                 self.r.tick(True)
                 self.out.flush()
@@ -565,20 +472,13 @@ def daemon(log_dir, once=False):
     """Sleep in kqueue until a session writes, a session's process exits or a file appears in log_dir."""
     kq = select.kqueue()
     watch = DirWatch(kq, log_dir)
-    app = App(kq, log_dir)
     os.makedirs(log_dir, exist_ok=True)
-    migrate_cols(log_dir)
-    app.look()
-    app.lock_all(bool(app.pids))  # also clears locks left by a daemon that died while the app was gone
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sessions, skip, rescan_at = {}, set(), 0.0
-    try:
-        daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once)
-    finally:
-        app.lock_all(False)  # a daemon that stops properly leaves nothing locked
+    daemon_loop(kq, watch, log_dir, sessions, skip, rescan_at, once)
 
 
-def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
+def daemon_loop(kq, watch, log_dir, sessions, skip, rescan_at, once):
     while True:
         now = time.monotonic()
         if now >= rescan_at:
@@ -592,12 +492,8 @@ def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
             # Deleting a finished session's .txt must render it again, so drop skip entries whose .txt is gone.
             skip = prune_skip(skip, names, log_dir)
             fresh = [n for n in names if n.endswith(".raw.log") and n not in sessions and n not in skip]
-            if not app.pids and app.look():
-                app.lock_all(True)  # the app is running again (also after a restart without a new session)
             for name in fresh:
                 path = os.path.join(log_dir, name)
-                if app.pids and lockable(path):
-                    set_lock(path, True)
                 try:
                     if complete(path):
                         skip.add(name)
@@ -615,9 +511,6 @@ def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
                 s.close()
                 finished, got = True, False
             busy = busy or got
-            if got and app.pids and not s.locked:
-                s.locked = True
-                set_lock(s.path, True)  # `script` has written, so it holds the file open now
             if finished:
                 del sessions[name]
                 skip.add(name)
@@ -631,12 +524,6 @@ def daemon_loop(kq, watch, app, log_dir, sessions, skip, rescan_at, once):
                 rescan_at = 0.0
                 if ev.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
                     watch.close()  # reopened (and recreated) by the rescan
-            elif ev.filter == select.KQ_FILTER_PROC and ev.ident in app.pids:
-                app.pids.discard(ev.ident)
-                if not app.pids and not app.look():  # the app is gone (look() finds a second instance, if any)
-                    app.lock_all(False)
-                    for s in sessions.values():
-                        s.locked = False
             elif ev.filter == select.KQ_FILTER_PROC:
                 for s in sessions.values():
                     if s.pid == ev.ident:

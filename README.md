@@ -6,14 +6,12 @@ Records every interactive Ghostty (zsh) session. Two single-purpose parts:
 
 | Part | Only job |
 | --- | --- |
-| `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>_<token>.raw.log`, and stop the current session from reading its own logs (raw and text). |
-| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<token>.txt` next to it, live while the session runs. Never modifies the raw log. |
+| `ghostty-session-log.zsh` | Write the **raw** terminal stream (all control sequences) to `~/ghostty-logs/ghostty_<time>_<pid>.raw.log`, and keep that raw log append-only while the session runs. |
+| `ghostty-log.py` | One background daemon (launchd agent) for all sessions: follows each raw log read-only and writes a control-sequence-free copy `…_<pid>.txt` next to it, live while the session runs. Never modifies the raw log. |
 
-The random token is in every file name of a session; the guard matches on it.
-Past sessions have other tokens and stay readable.
-
-The guard is best-effort, not a security boundary (scripts, subprocesses and
-copies bypass it). `open <file>` is allowed because it does not print into the PTY.
+There is no feedback-loop guard: a session can read its own raw or text log. Do not
+`cat` a raw log in a live terminal; it replays escape sequences and is recorded
+again. Use the `.txt` for reading.
 
 ## Requirements
 
@@ -47,60 +45,55 @@ and starts it; launchd keeps it running and restarts it after a crash or login.
   `.txt` is also left alone: editors that save by replacing the file drop the
   tag, so an untagged `.txt` means you edited it. A `.txt` still marked
   `rendering` (daemon stopped mid-render) is rendered again from the start.
-  Delete a `.txt` to have it rendered again: a finished session comes back in
-  full on the next scan, a live one starts over (see below).
+  Delete a `.txt` to have it rendered again from byte 0: a live session is
+  rebuilt immediately, a finished one on the next scan (see below).
 - The terminal width is stored on the raw log itself, as the extended attribute
   `com.ghostty-session-log.cols` (set by the shell with zsh's `zsetattr`; see it
   with `xattr -l file`). There is no separate file, and it travels with the log
   when you move it (or copy it with `cp -p` or Finder). Logs without it are
-  rendered at 200 columns.
-  `.cols` files from older versions are moved onto their raw log and removed
-  when the daemon starts; a `.cols` without a raw log is deleted.
+  rendered at 200 columns. Old standalone `.cols` files are no longer created or
+  migrated; width comes from this attribute.
 
-### Locked raw logs
+### Append-only raw logs
 
-While Ghostty is running, the daemon marks every `*.raw.log` append-only
+While a session is recording, its own zsh shell marks the raw log append-only
 (`chflags uappnd`, shown as `uappnd` by `ls -lO`). The recording keeps growing, but
 `rm`, `mv` (also moving to the Trash) and truncating (`: > file`) fail with
 "Operation not permitted". Reading is not affected. Only raw logs are locked; the
 `.txt` files stay freely deletable and editable.
 
-The lock belongs to the daemon, so it only exists while the daemon is running.
-It watches the Ghostty process (found by name) and sets or clears the locks:
+The lock belongs to the recording shell, not to the daemon. It is set by the inner
+zsh when the shell starts (after `script` has opened the raw log, so the
+truncate-on-open is not affected) and cleared by a `zshexit` hook when the shell
+exits normally. The daemon does not track Ghostty or manage raw locks.
 
 | Situation | Raw logs |
 | --- | --- |
-| Ghostty is running and the daemon is running | **Locked**: all of them, old sessions too |
-| A new session starts | Locked after its first output (see below) |
-| A tab or window is closed | Stays locked; the lock follows the app, not the tab |
-| **Ghostty exits** (quit or crash) | **All unlocked** at once |
-| The daemon starts while Ghostty is not running | All unlocked (this repairs locks left by a daemon that died) |
-| The daemon starts while Ghostty is running | All locked |
-| The daemon is stopped normally (`launchctl bootout`, uninstall, logout) | All unlocked before it exits |
-| The daemon is killed (`kill -9`) or crashes | Locks stay until launchd restarts it and the rules above apply again |
-| The daemon is not installed or not running | Nothing is locked or rendered |
-| `./install.sh --uninstall` | All unlocked |
+| Session running | **Locked** (once its shell has started) |
+| Shell exits normally | **Unlocked** by the shell |
+| Shell is killed / terminal closes without a clean exit | Lock may remain |
+| A new session starts | Locks left by dead pids are cleared; live sessions keep theirs |
+| Old sessions | Not locked |
+| `./install.sh` update or `--uninstall` | Clears raw locks; open new Ghostty windows for the new hook |
 
-A live session's log is locked only once its first output has arrived:
-`script` truncates the file when it opens it, and the flag would make that fail
-and the tab would not start.
+A lock left by a dead session is cleared by the next new session after checking
+that the pid is no longer a `script` process. There is a small window between
+`script` opening the raw log and the shell's `.zshrc` setting the flag.
 
-To get at a log early, run `chflags nouappnd ~/ghostty-logs/*.raw.log`, or quit
-Ghostty. The lock only guards against accidents; the owner can always remove it.
-It does not stop a session from reading its own log, which is what the shell
-guard is for.
+To get at a live log early, run `chflags nouappnd ~/ghostty-logs/*.raw.log`. The
+lock only guards against accidents; the owner can always remove it. There is no
+feedback-loop guard; see the warning above.
 
 ### Starting a `.txt` over
 
-Delete (`rm`) or move away (`mv x.txt archive/`) the `.txt` of a session that is
-still running and the daemon continues in a fresh `.txt` that holds only what is
-written afterwards. If the daemon itself restarts, it renders the whole session
-again. A moved-away file loses its tag, so the daemon never touches it again.
+Delete (`rm`) or move away (`mv x.txt archive/`) a session's `.txt` and the daemon
+renders that raw log from byte 0 into a fresh `.txt`: immediately for a live
+session, on the next scan (60 s) for a finished one. A moved-away copy is left
+alone. If the daemon itself restarts, live sessions are rendered again from byte 0.
 
-A finished session whose `.txt` is deleted or moved away is rendered again in
-full on the next scan (60 s). If an editor saves a live `.txt` by replacing the
-file, the new file is treated as yours and the daemon keeps writing the rest of
-that session into the old, no-longer-visible copy.
+If an editor saves a live `.txt` by replacing the file, the new file is treated as
+yours and the daemon keeps writing the rest of that session into the old,
+no-longer-visible copy.
 
 ```sh
 launchctl print gui/$(id -u)/com.ghostty-session-log.daemon   # status
@@ -120,8 +113,8 @@ launchctl kickstart -k gui/$(id -u)/com.ghostty-session-log.daemon   # restart
   press Enter.
 - Daemon errors go to `~/ghostty-logs/daemon.err`.
 - Do not `cat` a raw log in a live terminal: it replays the recorded escape
-  sequences (titles, clipboard writes). The guard only covers this session's own
-  log; use the `.txt` to read a log.
+  sequences (titles, clipboard writes) and the output is recorded again. There is
+  no guard; use the `.txt` to read a log.
 - Files use your default umask. With the usual macOS `umask 022` they are
   readable by other local users; run `umask 077` in the shell or
   `chmod 600 ~/ghostty-logs/*` if they must stay private. Logs are never deleted

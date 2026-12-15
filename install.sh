@@ -36,6 +36,10 @@ esac
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+clear_raw_locks() {
+    find "$LOG_DIR" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
+}
+
 [ "$(uname -s)" = Darwin ] || die "This solution is macOS-only."
 [ -n "${HOME:-}" ] || die "HOME is not set."
 command -v zsh >/dev/null 2>&1 || die "zsh not found."
@@ -171,11 +175,12 @@ install_agent() {
 PLISTEOF
     plutil -lint "$PLIST" >/dev/null || die "generated $PLIST is invalid."
 
-    # Per-session followers of the previous version would write .txt files too; the daemon replays from byte 0.
-    pkill -f 'ghostty-log.py follow' 2>/dev/null || :
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
     # bootout returns before the old daemon is gone (it unlocks the logs on SIGTERM); bootstrapping too early fails with EIO
     n=0; while launchctl print "$GUI/$LABEL" >/dev/null 2>&1 && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    # Older versions locked raw logs from the daemon. New sessions lock their own raw log;
+    # clear whatever an older daemon (or a crash) left behind.
+    clear_raw_locks
     n=0; until launchctl bootstrap "$GUI" "$PLIST" 2>/dev/null; do
         n=$((n + 1)); [ "$n" -lt 5 ] || break; sleep 1
     done
@@ -191,8 +196,8 @@ PLISTEOF
 
 remove_agent() {
     launchctl bootout "$GUI/$LABEL" 2>/dev/null || :
-    # The daemon unlocks on a clean stop; this covers a crash. Raw logs must never stay undeletable.
-    find "$LOG_DIR" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
+    # Raw locks belong to live session shells now; clear anything left by an older daemon.
+    clear_raw_locks
     if [ -f "$PLIST" ]; then
         rm -f "$PLIST"
         say "Removed launchd agent $LABEL"

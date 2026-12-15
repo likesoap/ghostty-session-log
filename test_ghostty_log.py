@@ -6,6 +6,7 @@
 
 import importlib.util
 import os
+import select
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -89,6 +90,30 @@ def test_prune_skip():
         open(g.base_of(os.path.join(d, kept)) + ".txt", "w").close()
         skip = {kept, gone, "vanished.raw.log"}
         assert g.prune_skip(skip, set(os.listdir(d)), d) == {kept}
+
+
+def test_live_txt_delete_rebuilds_from_raw():
+    with tempfile.TemporaryDirectory() as d:
+        raw = os.path.join(d, "ghostty_20260101_000000_%d.raw.log" % os.getpid())
+        with open(raw, "wb") as f:
+            f.write(b"one\r\ntwo\r\n")
+        s = g.Session(raw, select.kqueue())
+        try:
+            s.step()
+            s.r.tick(True)
+            s.out.flush()
+            with open(s.txt, encoding="utf-8") as f:
+                assert f.read() == "one\ntwo\n"
+
+            os.remove(s.txt)
+            s.text_gone()
+            s.step()
+            s.r.tick(True)
+            s.out.flush()
+            with open(s.txt, encoding="utf-8") as f:
+                assert f.read() == "one\ntwo\n", "a deleted live .txt must be rebuilt in full"
+        finally:
+            s.close()
 
 
 def test_read_cols():
