@@ -135,7 +135,12 @@ files, so no separate restart is needed.
 Logs go to `~/ghostty-logs` unless you choose another folder with `--log-dir`.
 The choice is saved in `<clone>/log-dir` and kept by later updates;
 the rest of this README writes `~/ghostty-logs` for whichever folder is in use.
-The folder must not be inside the clone.
+The folder must not be inside the clone, nor in a place macOS protects from
+background jobs: `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library` (except
+`~/Library/Logs`, which is fine), iCloud Drive and drives under `/Volumes`. The
+daemon has no access there, so raw logs would be recorded but no `.txt` written.
+The installer refuses such a folder, also one saved by an earlier version, and
+asks for another one.
 Uninstalling forgets the choice, so a later install starts again from
 `~/ghostty-logs`.
 

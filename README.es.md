@@ -140,7 +140,12 @@ con los archivos nuevos, así que no hace falta reiniciarlo por separado.
 Los registros van a `~/ghostty-logs` salvo que elijas otra carpeta con `--log-dir`.
 La elección se guarda en `<clone>/log-dir` y se mantiene en las
 actualizaciones; el resto de este README escribe `~/ghostty-logs` para la carpeta en
-uso. La carpeta no puede estar dentro del clon. La desinstalación olvida la elección, así que una instalación posterior
+uso. La carpeta no puede estar dentro del clon, ni en un lugar que macOS protege
+de las tareas en segundo plano: `~/Desktop`, `~/Documents`, `~/Downloads`,
+`~/Library` (salvo `~/Library/Logs`, que sí sirve), iCloud Drive y los discos bajo
+`/Volumes`. El demonio no tiene acceso ahí, así que se grabarían los registros sin
+procesar pero no se escribiría ningún `.txt`. El instalador rechaza esa carpeta,
+también si la guardó una versión anterior, y pide otra. La desinstalación olvida la elección, así que una instalación posterior
 vuelve a empezar en `~/ghostty-logs`.
 
 Cambiar la carpeta de una instalación existente afecta a las sesiones nuevas de

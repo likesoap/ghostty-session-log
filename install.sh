@@ -54,8 +54,12 @@ Options:
                    affects new Ghostty sessions only: open sessions keep writing
                    to the old folder, which the restarted daemon no longer
                    watches (their .txt stops updating, their raw logs are
-                   unlocked). Existing logs are not moved. DIR must not be inside
-                   this folder and must not contain a newline or & < >.
+                   unlocked). Existing logs are not moved. DIR must not contain
+                   a newline or & < >, and must not be inside this folder or a
+                   place macOS protects from background jobs (~/Desktop,
+                   ~/Documents, ~/Downloads, ~/Library except ~/Library/Logs,
+                   iCloud Drive, /Volumes): the daemon could not write .txt
+                   files there. A refused folder is asked for again.
 
   --uninstall      Stop and remove the launchd agent, remove the ~/.zshrc block
                    (after a backup) and forget the saved log folder. Deletes no
@@ -118,28 +122,41 @@ case "$APP_DIR" in
 '*) die "the path of this folder must not contain ' & < > or a newline (it goes into ~/.zshrc and the launchd plist): $APP_DIR" ;;
 esac
 
-# Turn --log-dir into an absolute, resolved path. The folder is created only with --apply.
+# Turn a folder name into an absolute path with symlinks resolved, without creating anything.
 resolve_log_dir() {
     d=$1
     case "$d" in "~") d=$HOME ;; "~/"*) d=$HOME/${d#"~/"} ;; esac
     case "$d" in
-        "") die "--log-dir is empty." ;;
+        "") die "the log folder is empty." ;;
         *'
-'*|*'&'*|*'<'*|*'>'*) die "--log-dir must not contain a newline or & < > (it goes into the launchd plist): $d" ;;
+'*|*'&'*|*'<'*|*'>'*) die "the log folder must not contain a newline or & < > (it goes into the launchd plist): $d" ;;
     esac
     case "$d" in /*) ;; *) d=$PWD/$d ;; esac
-    in_app_dir "$d"  # before mkdir, so a refused folder is not created
-    if [ -n "$APPLY" ]; then mkdir -p "$d" || die "cannot create the log folder $d"; fi
-    # shortcut: a dry run keeps a missing folder unresolved (symlinks, ..); --apply resolves it after mkdir.
-    if [ -d "$d" ]; then d=$(CDPATH= cd -- "$d" && pwd -P) || die "cannot open the log folder $1"; else d=${d%/}; fi
-    in_app_dir "$d"
-    printf '%s\n' "$d"
+    while [ "$d" != / ] && [ "${d%/}" != "$d" ]; do d=${d%/}; done
+    # Resolve the part that exists, so a symlink into a refused place is seen before anything is created.
+    p=$d rest=
+    while [ ! -d "$p" ]; do rest=/${p##*/}$rest; p=${p%/*}; [ -n "$p" ] || p=/; done
+    p=$(CDPATH= cd -- "$p" && pwd -P) || die "cannot open $p"
+    [ "$p" = / ] && p=
+    printf '%s%s\n' "$p" "$rest"
 }
 
-# Keep logs out of the program folder, which is a git checkout.
-in_app_dir() {
+HOME_REAL=$(CDPATH= cd -- "$HOME" && pwd -P)
+# Why a log folder cannot be used, or nothing. The daemon is a background job without macOS privacy
+# permissions (TCC), so it cannot read the protected places; recording would work but no .txt be written.
+forbidden_dir() {
+    case "$1/" in "$APP_DIR/"*) echo "it is inside the program folder $APP_DIR (a git checkout)"; return ;; esac
+    for h in "$HOME" "$HOME_REAL"; do
+        case "$1/" in
+            "$h/Desktop/"*|"$h/Documents/"*|"$h/Downloads/"*)
+                echo "macOS protects ~/Desktop, ~/Documents and ~/Downloads from background jobs, so the daemon could not write any .txt"; return ;;
+            "$h/Library/Logs/"*) ;;
+            "$h/Library/"*)
+                echo "macOS protects most of ~/Library (app data, iCloud Drive, cloud storage) from background jobs, so the daemon could not write any .txt"; return ;;
+        esac
+    done
     case "$1/" in
-        "$APP_DIR/"*) die "the log folder must not be inside the program folder $APP_DIR." ;;
+        /Volumes/*) echo "drives under /Volumes (external, network) are protected from background jobs, so the daemon could not write any .txt" ;;
     esac
 }
 
@@ -292,13 +309,33 @@ forget_log_dir() {
     say "Logs were kept in $LOG_DIR (delete manually if no longer needed)."
 }
 
+# launchd refuses to load or unload jobs for sandboxed processes, and every recorded Ghostty session is
+# sandboxed: the daemon would be left stopped (install) or running (uninstall). Detected by trying to sandbox again.
+if command -v sandbox-exec >/dev/null 2>&1 && ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+    [ -z "$APPLY" ] || die "this shell is a recorded Ghostty session (sandboxed), and launchd refuses to start or stop
+  the daemon from here. Nothing changed: run ./install.sh -a from a terminal that is not recorded, e.g. Terminal.app."
+    say "warning: this shell is a recorded Ghostty session (sandboxed); launchd refuses to start or stop the"
+    say "  daemon from here. Run ./install.sh -a from a terminal that is not recorded, e.g. Terminal.app."
+fi
+
 if [ "$MODE" = install ]; then
     check_files
     command -v sandbox-exec >/dev/null 2>&1 ||
         say "warning: sandbox-exec not found; new sessions will NOT be recorded (the hook fails closed)."
-    if [ -n "$NEW_LOG_DIR" ]; then
-        LOG_DIR=$(resolve_log_dir "$NEW_LOG_DIR")
-    fi
+    # The saved folder may be a refused one (chosen before this check existed): ask for another one too.
+    if [ -z "$NEW_LOG_DIR" ] && [ -n "$(forbidden_dir "$OLD_LOG_DIR")" ]; then NEW_LOG_DIR=$OLD_LOG_DIR; fi
+    # A refused folder is asked for again (on a terminal) before anything is created or changed.
+    while [ -n "$NEW_LOG_DIR" ]; do
+        if LOG_DIR=$(resolve_log_dir "$NEW_LOG_DIR"); then
+            why=$(forbidden_dir "$LOG_DIR")
+            [ -n "$why" ] || break
+            printf 'Cannot use %s as the log folder: %s.\n' "$LOG_DIR" "$why" >&2
+        fi
+        [ -t 0 ] || die "choose another folder with --log-dir, e.g. ~/ghostty-logs; nothing changed."
+        printf 'Enter another log folder, e.g. ~/ghostty-logs (empty to cancel): ' >&2
+        IFS= read -r NEW_LOG_DIR || NEW_LOG_DIR=
+        [ -n "$NEW_LOG_DIR" ] || die "cancelled; nothing changed."
+    done
     MOVED=
     if [ "$LOG_DIR" != "$OLD_LOG_DIR" ] && { [ -f "$PLIST" ] || [ -s "$LOG_DIR_FILE" ]; }; then
         MOVED=1
@@ -308,15 +345,6 @@ if [ "$MODE" = install ]; then
         say "    in the old folder stops updating, and raw logs there are no longer locked."
         say "  - Existing logs are not moved."
     fi
-fi
-
-# launchd refuses to load or unload jobs for sandboxed processes, and every recorded Ghostty session is
-# sandboxed: the daemon would be left stopped (install) or running (uninstall). Detected by trying to sandbox again.
-IN_SANDBOX=
-if command -v sandbox-exec >/dev/null 2>&1 && ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
-    IN_SANDBOX=1
-    say "warning: this shell is a recorded Ghostty session (sandboxed); launchd refuses to start or stop the"
-    say "  daemon from here. Run the installer from a terminal that is not recorded, e.g. Terminal.app."
 fi
 
 if [ -z "$APPLY" ]; then
@@ -335,10 +363,10 @@ if [ -z "$APPLY" ]; then
     say "Run the same command with -a to apply it, or ./install.sh -h for help."
     exit 0
 fi
-[ -z "$IN_SANDBOX" ] || die "nothing changed: run ./install.sh -a from a terminal that is not recorded (e.g. Terminal.app)."
 
 if [ "$MODE" = install ]; then
     umask 022
+    mkdir -p "$LOG_DIR" || die "cannot create the log folder $LOG_DIR"
     printf '%s\n' "$LOG_DIR" > "$LOG_DIR_FILE"
     add_hook
     if check_python; then
