@@ -46,6 +46,9 @@ def test_sandbox_blocks_own_logs():
             return subprocess.run(args + ["/bin/zsh", "-fc", script, "_", raw, txt, old, sys.executable],
                                   capture_output=True, text=True)
 
+        if "sandbox_apply" in run("true").stderr:
+            print("skip test_sandbox_blocks_own_logs: already in a sandbox (a recorded session)")
+            return
         blocked = [
             'cat "$1"', 'VAR=$1; cat $VAR', 'VAR=$2; cat $VAR', 'cat < "$1"', '/bin/cat "$1"',
             'command cat "$1"', "sh -c 'cat \"$1\"' _ \"$1\"", 'dd if="$1" bs=1',
