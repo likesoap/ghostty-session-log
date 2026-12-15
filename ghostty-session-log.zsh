@@ -8,9 +8,10 @@
 
 # --- Record the raw log inside a sandbox that cannot read this session's logs ---
 if [[ -z "$UNDER_LOGGING" && $- == *i* && "$TERM_PROGRAM" == ghostty ]]; then
-    # The log folder chosen by install.sh --log-dir; read at every session start.
+    # The log folder chosen by install.sh --log-dir, saved next to this file; read at every session start.
     LOG_DIR="$HOME/ghostty-logs"
-    [[ -s "$HOME/ghostty-session-log/log-dir" ]] && LOG_DIR=$(<"$HOME/ghostty-session-log/log-dir")
+    _gsl_conf=${${(%):-%x}:A:h}/log-dir
+    [[ -s "$_gsl_conf" ]] && LOG_DIR=$(<"$_gsl_conf")
 
     # Fail closed: recording without the sandbox would let the session read (and replay) its own log.
     CURRENT_GHOSTTY_LOG=

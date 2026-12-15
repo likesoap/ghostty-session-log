@@ -88,12 +88,11 @@ Shipped in this repository:
 | `vendor/` | Bundled pyte 0.8.2 and wcwidth 0.9.6, with their licenses |
 | `README.md`, `README.zh-CN.md`, `README.es.md` | This documentation |
 
-Generated on your machine (`<time>` is `YYYYmmdd_HHMMSS`; `~/ghostty-logs` is the default log folder, see [Log folder](#log-folder)):
+Generated on your machine (`<clone>` is wherever you cloned this repository; `<time>` is `YYYYmmdd_HHMMSS`; `~/ghostty-logs` is the default log folder, see [Log folder](#log-folder)):
 
 | Path | Created by | Notes |
 | --- | --- | --- |
-| `~/ghostty-session-log/` | `install.sh` | Copy of the shipped files, or your clone itself if you cloned into this folder; the hook and daemon run from here |
-| `~/ghostty-session-log/log-dir` | `install.sh` | The log folder; the hook reads it at every session start |
+| `<clone>/log-dir` | `install.sh` | The log folder; the hook reads it at every session start (ignored by git) |
 | Block in `~/.zshrc` between `# >>> Ghostty session logging >>>` markers | `install.sh` | Sources the hook |
 | `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | Backup made before each `.zshrc` change |
 | `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | The launchd agent |
@@ -101,30 +100,42 @@ Generated on your machine (`<time>` is `YYYYmmdd_HHMMSS`; `~/ghostty-logs` is th
 | `~/ghostty-logs/ghostty_<time>_<pid>.txt` | Daemon | Plain-text transcript; xattr `com.ghostty-session-log.done` |
 | `~/ghostty-logs/daemon.err` | launchd | Daemon errors |
 
-`./install.sh --uninstall` stops the daemon and removes the plist, the `.zshrc`
-block and `log-dir`. It deletes no folder: the program files in
-`~/ghostty-session-log`, the logs and the `.zshrc` backups are kept. Logs from older versions have
+`./install.sh -a --uninstall` stops the daemon and removes the plist, the `.zshrc`
+block and `log-dir`. It deletes no folder: the clone, the logs and the `.zshrc`
+backups are kept. Logs from older versions have
 an extra `_<token>` before the extension and are still rendered.
 
 ## Install / uninstall
 
+Clone the repository anywhere and run the installer from the clone. Nothing is
+copied: `~/.zshrc` and the launchd agent point at the clone, so keep it in place
+while installed (after moving it, run `./install.sh -a` from the new place).
+
 ```sh
-./install.sh                  # install or update: adds a block to ~/.zshrc (backup is made) and restarts the daemon
-./install.sh --log-dir DIR    # the same, and record new sessions to DIR instead of ~/ghostty-logs
-./install.sh --uninstall      # stop the daemon, remove it and the block; program files and logs are kept
+./install.sh -h                   # help: every option, with examples (also shown with no arguments)
+./install.sh -a                   # install or update: adds a block to ~/.zshrc (backup is made) and restarts the daemon
+./install.sh -a --log-dir DIR     # the same, and record new sessions to DIR instead of ~/ghostty-logs
+./install.sh -a --uninstall       # stop the daemon, remove it and the block; program files and logs are kept
 ```
 
-Then open a new Ghostty window. Run `./install.sh` again after updating the
-files (for example after `git pull`): it copies them to `~/ghostty-session-log`
-(if your clone is that folder, they are used where they are) and restarts the
-running daemon, so no separate restart is needed.
+Nothing changes without `-a` (`--apply`): the same command without it is a dry
+run that prints what it would do, including any warning.
+
+Run `./install.sh -a` from a terminal that is not recorded, such as Terminal.app.
+Every recorded Ghostty session is sandboxed, and launchd refuses to start or
+stop the daemon from inside it, so the installer stops there without changing
+anything.
+
+Then open a new Ghostty window. Run `./install.sh -a` again after updating the
+clone (for example after `git pull`): it restarts the running daemon on the new
+files, so no separate restart is needed.
 
 ### Log folder
 
 Logs go to `~/ghostty-logs` unless you choose another folder with `--log-dir`.
-The choice is saved in `~/ghostty-session-log/log-dir` and kept by later updates;
+The choice is saved in `<clone>/log-dir` and kept by later updates;
 the rest of this README writes `~/ghostty-logs` for whichever folder is in use.
-The folder must not be inside `~/ghostty-session-log`, the program folder.
+The folder must not be inside the clone.
 Uninstalling forgets the choice, so a later install starts again from
 `~/ghostty-logs`.
 
@@ -180,7 +191,7 @@ kqueue to notice when it exits.
 | --- | --- |
 | Ghostty is running | All locked, old sessions too. A new session's log is locked after its first output, because `script` truncates the file when it opens it |
 | Ghostty quits or crashes | All unlocked at once. To unlock sooner, run `chflags nouappnd ~/ghostty-logs/*.raw.log` |
-| The daemon stops (normally, or by `./install.sh --uninstall`) | All unlocked before it exits. If it is killed, the locks stay until launchd restarts it |
+| The daemon stops (normally, or by `./install.sh -a --uninstall`) | All unlocked before it exits. If it is killed, the locks stay until launchd restarts it |
 
 ### Starting a `.txt` over
 

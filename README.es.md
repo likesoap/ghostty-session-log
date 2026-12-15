@@ -92,12 +92,11 @@ Incluidos en este repositorio:
 | `vendor/` | pyte 0.8.2 y wcwidth 0.9.6 incluidos, con sus licencias |
 | `README.md`, `README.zh-CN.md`, `README.es.md` | Esta documentación |
 
-Generados en tu equipo (`<time>` es `YYYYmmdd_HHMMSS`; `~/ghostty-logs` es la carpeta de registros por defecto, ver [Carpeta de registros](#carpeta-de-registros)):
+Generados en tu equipo (`<clone>` es donde hayas clonado este repositorio; `<time>` es `YYYYmmdd_HHMMSS`; `~/ghostty-logs` es la carpeta de registros por defecto, ver [Carpeta de registros](#carpeta-de-registros)):
 
 | Ruta | Creado por | Notas |
 | --- | --- | --- |
-| `~/ghostty-session-log/` | `install.sh` | Copia de los archivos incluidos, o tu propio clon si clonaste en esta carpeta; el hook y el demonio se ejecutan desde aquí |
-| `~/ghostty-session-log/log-dir` | `install.sh` | La carpeta de registros; el hook la lee al iniciar cada sesión |
+| `<clone>/log-dir` | `install.sh` | La carpeta de registros; el hook la lee al iniciar cada sesión (git la ignora) |
 | Bloque en `~/.zshrc` entre las marcas `# >>> Ghostty session logging >>>` | `install.sh` | Carga el hook |
 | `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | Copia de seguridad hecha antes de cada cambio en `.zshrc` |
 | `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | El agente de launchd |
@@ -105,33 +104,43 @@ Generados en tu equipo (`<time>` es `YYYYmmdd_HHMMSS`; `~/ghostty-logs` es la ca
 | `~/ghostty-logs/ghostty_<time>_<pid>.txt` | Demonio | Transcripción en texto plano; xattr `com.ghostty-session-log.done` |
 | `~/ghostty-logs/daemon.err` | launchd | Errores del demonio |
 
-`./install.sh --uninstall` detiene el demonio y elimina el plist, el bloque de
-`.zshrc` y `log-dir`. No borra ninguna carpeta: los archivos del programa en
-`~/ghostty-session-log`, los registros y las copias de seguridad de `.zshrc` se
-conservan. Los
+`./install.sh -a --uninstall` detiene el demonio y elimina el plist, el bloque de
+`.zshrc` y `log-dir`. No borra ninguna carpeta: el clon, los registros y las
+copias de seguridad de `.zshrc` se conservan. Los
 registros de versiones anteriores tienen un `_<token>` extra antes de la extensión
 y se siguen renderizando.
 
 ## Instalar / desinstalar
 
+Clona el repositorio donde quieras y ejecuta el instalador desde el clon. No se
+copia nada: `~/.zshrc` y el agente de launchd apuntan al clon, así que no lo muevas
+mientras esté instalado (si lo mueves, ejecuta `./install.sh -a` desde el nuevo sitio).
+
 ```sh
-./install.sh                  # instala o actualiza: añade un bloque a ~/.zshrc (se hace copia de seguridad) y reinicia el demonio
-./install.sh --log-dir DIR    # lo mismo, y graba las sesiones nuevas en DIR en lugar de ~/ghostty-logs
-./install.sh --uninstall      # detiene y elimina el demonio y el bloque; los archivos del programa y los registros se conservan
+./install.sh -h                   # ayuda: todas las opciones, con ejemplos (también sin argumentos)
+./install.sh -a                   # instala o actualiza: añade un bloque a ~/.zshrc (se hace copia de seguridad) y reinicia el demonio
+./install.sh -a --log-dir DIR     # lo mismo, y graba las sesiones nuevas en DIR en lugar de ~/ghostty-logs
+./install.sh -a --uninstall       # detiene y elimina el demonio y el bloque; los archivos del programa y los registros se conservan
 ```
 
-Luego abre una nueva ventana de Ghostty. Vuelve a ejecutar `./install.sh` después de
-actualizar los archivos (por ejemplo, tras `git pull`): los copia a
-`~/ghostty-session-log` (si tu clon es esa carpeta, se usan donde están) y reinicia
-el demonio en ejecución, así que no hace falta reiniciarlo por separado.
+Sin `-a` (`--apply`) no se cambia nada: el mismo comando sin esa opción es un
+ensayo que muestra lo que haría, avisos incluidos.
+
+Ejecuta `./install.sh -a` desde un terminal que no se esté grabando, como
+Terminal.app. Cada sesión grabada de Ghostty está en el sandbox y launchd se niega
+a iniciar o detener el demonio desde dentro, así que el instalador se detiene ahí
+sin cambiar nada.
+
+Luego abre una nueva ventana de Ghostty. Vuelve a ejecutar `./install.sh -a` después de
+actualizar el clon (por ejemplo, tras `git pull`): reinicia el demonio en ejecución
+con los archivos nuevos, así que no hace falta reiniciarlo por separado.
 
 ### Carpeta de registros
 
 Los registros van a `~/ghostty-logs` salvo que elijas otra carpeta con `--log-dir`.
-La elección se guarda en `~/ghostty-session-log/log-dir` y se mantiene en las
+La elección se guarda en `<clone>/log-dir` y se mantiene en las
 actualizaciones; el resto de este README escribe `~/ghostty-logs` para la carpeta en
-uso. La carpeta no puede estar dentro de `~/ghostty-session-log`, la carpeta del
-programa. La desinstalación olvida la elección, así que una instalación posterior
+uso. La carpeta no puede estar dentro del clon. La desinstalación olvida la elección, así que una instalación posterior
 vuelve a empezar en `~/ghostty-logs`.
 
 Cambiar la carpeta de una instalación existente afecta a las sesiones nuevas de
@@ -190,7 +199,7 @@ por su nombre y usa kqueue para saber cuándo termina.
 | --- | --- |
 | Ghostty en ejecución | Todos bloqueados, también los de sesiones antiguas. El registro de una sesión nueva se bloquea tras su primera salida, porque `script` trunca el archivo al abrirlo |
 | Ghostty se cierra o falla | Todos desbloqueados de inmediato. Para desbloquear antes, ejecuta `chflags nouappnd ~/ghostty-logs/*.raw.log` |
-| El demonio se detiene (normalmente, o con `./install.sh --uninstall`) | Todos desbloqueados antes de salir. Si se mata, los bloqueos permanecen hasta que launchd lo reinicie |
+| El demonio se detiene (normalmente, o con `./install.sh -a --uninstall`) | Todos desbloqueados antes de salir. Si se mata, los bloqueos permanecen hasta que launchd lo reinicie |
 
 ### Empezar de nuevo un `.txt`
 

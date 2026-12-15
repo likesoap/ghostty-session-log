@@ -1,45 +1,107 @@
 #!/bin/sh
 # Install or remove Ghostty session logging for the current user (macOS only).
-#
-#   ./install.sh                  install or update (zsh hook + launchd agent) and restart the daemon
-#   ./install.sh --log-dir DIR    same, and record new sessions to DIR (default ~/ghostty-logs; kept on updates)
-#   ./install.sh --uninstall      stop the agent and remove it and the .zshrc hook; program files and logs are kept
-#
-# Running the installer again is safe.
+# Runs from wherever this repository is cloned: ~/.zshrc and the launchd agent point at this folder.
+# Run ./install.sh -h for the options. Nothing changes without -a/--apply; running it again is safe.
 
 set -eu
 
-SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-TARGET_DIR="$HOME/ghostty-session-log"
-LOG_DIR_FILE="$TARGET_DIR/log-dir"  # read by the zsh hook at every session start
+APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)  # this clone; the hook and the daemon run from here
+LOG_DIR_FILE="$APP_DIR/log-dir"  # read by the zsh hook (next to it) at every session start
 ZSHRC="$HOME/.zshrc"
 MARK_BEGIN="# >>> Ghostty session logging >>>"
 MARK_END="# <<< Ghostty session logging <<<"
-HOOK_PATH="ghostty-session-log/ghostty-session-log.zsh"
+HOOK_LINE="[[ -r '$APP_DIR/ghostty-session-log.zsh' ]] && source '$APP_DIR/ghostty-session-log.zsh'"
 LABEL="com.ghostty-session-log.daemon"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 GUI="gui/$(id -u)"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# A path as ~/... when it is under the home folder (for messages only).
+show() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+APP_SHOW=$(show "$APP_DIR")
 
+# The folder in use now: the one saved next to the hook, else the running agent's (a moved clone or an
+# older version), else the default.
+OLD_LOG_DIR=
+if [ -s "$LOG_DIR_FILE" ]; then
+    OLD_LOG_DIR=$(cat "$LOG_DIR_FILE")
+elif [ -f "$PLIST" ]; then
+    OLD_LOG_DIR=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:3' "$PLIST" 2>/dev/null) || OLD_LOG_DIR=
+fi
+[ -n "$OLD_LOG_DIR" ] || OLD_LOG_DIR="$HOME/ghostty-logs"
+LOG_DIR=$OLD_LOG_DIR
+
+usage() {
+    cat <<EOF
+Usage: ./install.sh -a [--log-dir DIR]     install or update
+       ./install.sh -a --uninstall         uninstall
+       ./install.sh [options without -a]   dry run: show what would happen
+       ./install.sh -h                     this help (also printed with no arguments)
+
+Ghostty session logging for the current user (macOS). Nothing is changed unless
+-a/--apply is given.
+
+Options:
+  -a, --apply      Make the changes. Without it every command is a dry run: it checks
+                   the arguments, prints the plan and any warning, and exits
+                   without touching any file, the daemon or ~/.zshrc.
+
+  --log-dir DIR    Record new sessions to DIR instead of ~/ghostty-logs. DIR is
+                   created if missing; ~ and relative paths are allowed. The
+                   choice is saved in $APP_SHOW/log-dir and kept by
+                   later updates, so give it only to change the folder. A change
+                   affects new Ghostty sessions only: open sessions keep writing
+                   to the old folder, which the restarted daemon no longer
+                   watches (their .txt stops updating, their raw logs are
+                   unlocked). Existing logs are not moved. DIR must not be inside
+                   this folder and must not contain a newline or & < >.
+
+  --uninstall      Stop and remove the launchd agent, remove the ~/.zshrc block
+                   (after a backup) and forget the saved log folder. Deletes no
+                   folder: this folder and all logs are kept. Cannot be combined
+                   with --log-dir.
+
+  -h, --help       Print this help and exit. Takes precedence over other options.
+
+Install or update (-a without --uninstall):
+  - uses the files in this folder ($APP_SHOW) where they are; nothing is copied
+  - adds a block to ~/.zshrc that sources the hook from this folder (a backup is
+    made first; a block pointing at another folder is replaced)
+  - writes the launchd agent $LABEL, which runs the daemon from this folder,
+    and (re)starts it
+  Then open a new Ghostty window. Keep this folder while installed: after moving
+  it, run ./install.sh -a from the new place.
+
+Examples:
+  ./install.sh -a                             first install, or update after git pull
+                                              (keeps the saved log folder)
+  ./install.sh --log-dir ~/Documents/logs     preview a folder change; nothing is changed
+  ./install.sh -a --log-dir ~/Documents/logs  record new sessions to ~/Documents/logs
+  ./install.sh -a --log-dir ~/ghostty-logs    switch back to the default folder
+  ./install.sh --uninstall                    preview the uninstall
+  ./install.sh -a --uninstall                 uninstall; this folder and the logs stay
+
+Current log folder: $(show "$OLD_LOG_DIR")
+EOF
+}
+
+[ $# -gt 0 ] || { usage; exit 0; }
 MODE=install
+APPLY=
 NEW_LOG_DIR=
+for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
 while [ $# -gt 0 ]; do
     case "$1" in
+        -a|--apply) APPLY=1 ;;
         --uninstall) MODE=uninstall ;;
         --log-dir)
             [ $# -ge 2 ] || die "--log-dir needs a folder."
             NEW_LOG_DIR=$2
             shift
             ;;
-        --log-dir=*) NEW_LOG_DIR=${1#--log-dir=} ;;
-        -h|--help)
-            printf 'Usage: %s [--log-dir DIR] | --uninstall\n' "$0"
-            exit 0
-            ;;
         *)
-            printf 'Unknown argument: %s\n' "$1" >&2
+            printf 'Unknown argument: %s (see ./install.sh --help)\n' "$1" >&2
             exit 2
             ;;
     esac
@@ -51,13 +113,12 @@ done
 [ -n "${HOME:-}" ] || die "HOME is not set."
 command -v zsh >/dev/null 2>&1 || die "zsh not found."
 command -v script >/dev/null 2>&1 || die "script(1) not found."
+case "$APP_DIR" in
+    *"'"*|*'&'*|*'<'*|*'>'*|*'
+'*) die "the path of this folder must not contain ' & < > or a newline (it goes into ~/.zshrc and the launchd plist): $APP_DIR" ;;
+esac
 
-# The folder in use now: the one saved by an earlier install, else the default.
-OLD_LOG_DIR="$HOME/ghostty-logs"
-if [ -s "$LOG_DIR_FILE" ]; then OLD_LOG_DIR=$(cat "$LOG_DIR_FILE"); fi
-LOG_DIR=$OLD_LOG_DIR
-
-# Turn --log-dir into an absolute, resolved path, creating the folder.
+# Turn --log-dir into an absolute, resolved path. The folder is created only with --apply.
 resolve_log_dir() {
     d=$1
     case "$d" in "~") d=$HOME ;; "~/"*) d=$HOME/${d#"~/"} ;; esac
@@ -66,19 +127,32 @@ resolve_log_dir() {
         *'
 '*|*'&'*|*'<'*|*'>'*) die "--log-dir must not contain a newline or & < > (it goes into the launchd plist): $d" ;;
     esac
-    mkdir -p "$d" || die "cannot create the log folder $d"
-    d=$(CDPATH= cd -- "$d" && pwd -P) || die "cannot open the log folder $1"
-    # Keep logs out of the program folder (and out of its git checkout, when installed from one).
-    home=$(CDPATH= cd -- "$HOME" && pwd -P)
-    case "$d/" in
-        "$home/ghostty-session-log/"*|"$TARGET_DIR/"*) die "the log folder must not be inside the program folder $TARGET_DIR." ;;
-    esac
+    case "$d" in /*) ;; *) d=$PWD/$d ;; esac
+    in_app_dir "$d"  # before mkdir, so a refused folder is not created
+    if [ -n "$APPLY" ]; then mkdir -p "$d" || die "cannot create the log folder $d"; fi
+    # shortcut: a dry run keeps a missing folder unresolved (symlinks, ..); --apply resolves it after mkdir.
+    if [ -d "$d" ]; then d=$(CDPATH= cd -- "$d" && pwd -P) || die "cannot open the log folder $1"; else d=${d%/}; fi
+    in_app_dir "$d"
     printf '%s\n' "$d"
+}
+
+# Keep logs out of the program folder, which is a git checkout.
+in_app_dir() {
+    case "$1/" in
+        "$APP_DIR/"*) die "the log folder must not be inside the program folder $APP_DIR." ;;
+    esac
 }
 
 unlock_logs() {
     # The daemon unlocks on a clean stop; this covers a crash. Raw logs must never stay undeletable.
     find "$1" -maxdepth 1 -name '*.raw.log' -exec chflags nouappnd {} + 2>/dev/null || :
+}
+
+check_files() {
+    for f in ghostty-session-log.zsh ghostty-log.py vendor/pyte/__init__.py vendor/wcwidth/__init__.py; do
+        [ -f "$APP_DIR/$f" ] || die "missing $f in $APP_DIR"
+    done
+    zsh -n "$APP_DIR/ghostty-session-log.zsh" || die "ghostty-session-log.zsh failed the syntax check."
 }
 
 backup_zshrc() {
@@ -88,66 +162,8 @@ backup_zshrc() {
     say "Backed up .zshrc -> $bak"
 }
 
-install_files() {
-    [ -f "$SRC_DIR/ghostty-session-log.zsh" ] || die "missing ghostty-session-log.zsh in $SRC_DIR"
-    [ -f "$SRC_DIR/ghostty-log.py" ] || die "missing ghostty-log.py in $SRC_DIR"
-    [ -d "$SRC_DIR/vendor/pyte" ] || die "missing vendor/pyte in $SRC_DIR"
-
-    umask 022
-    mkdir -p "$TARGET_DIR"
-
-    for f in ghostty-session-log.zsh ghostty-log.py test_ghostty_log.py README.md README.zh-CN.md README.es.md install.sh; do
-        [ -f "$SRC_DIR/$f" ] || continue
-        [ "$SRC_DIR/$f" = "$TARGET_DIR/$f" ] && continue
-        cp -p "$SRC_DIR/$f" "$TARGET_DIR/$f"
-    done
-
-    if [ "$SRC_DIR/vendor" != "$TARGET_DIR/vendor" ]; then
-        rm -rf "$TARGET_DIR/vendor"
-        cp -R "$SRC_DIR/vendor" "$TARGET_DIR/vendor"
-    fi
-
-    chmod +x "$TARGET_DIR/install.sh" 2>/dev/null || :
-    printf '%s\n' "$LOG_DIR" > "$LOG_DIR_FILE"
-    say "Installed files in $TARGET_DIR"
-}
-
-add_hook() {
-    if [ -f "$ZSHRC" ] && grep -qF "$HOOK_PATH" "$ZSHRC"; then
-        say ".zshrc already sources the script; leaving it unchanged."
-        return 0
-    fi
-
-    backup_zshrc
-    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
-    {
-        printf '%s\n' "$MARK_BEGIN"
-        printf '%s\n' '[[ -r "$HOME/ghostty-session-log/ghostty-session-log.zsh" ]] \'
-        printf '%s\n' '    && source "$HOME/ghostty-session-log/ghostty-session-log.zsh"'
-        printf '%s\n' "$MARK_END"
-        if [ -f "$ZSHRC" ]; then cat "$ZSHRC"; fi
-    } > "$tmp"
-
-    if ! zsh -n "$tmp" 2>/dev/null; then
-        rm -f "$tmp"
-        die "generated .zshrc failed the syntax check; nothing changed."
-    fi
-
-    cat "$tmp" > "$ZSHRC"
-    rm -f "$tmp"
-    say "Added the source block to $ZSHRC"
-}
-
-remove_hook() {
-    [ -f "$ZSHRC" ] || { say "No $ZSHRC; nothing to remove."; return 0; }
-
-    if ! grep -qF "$HOOK_PATH" "$ZSHRC" && ! grep -qF "$MARK_BEGIN" "$ZSHRC"; then
-        say "No Ghostty session logging block found in .zshrc."
-        return 0
-    fi
-
-    backup_zshrc
-    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
+# ~/.zshrc without our block (any folder), nor the unmarked lines of very old versions.
+strip_hook() {
     awk '
         /^# >>> Ghostty session logging >>>$/ { inblock = 1; next }
         /^# <<< Ghostty session logging <<<$/ { inblock = 0; next }
@@ -155,15 +171,44 @@ remove_hook() {
         index($0, "ghostty-session-log/ghostty-session-log.zsh") { next }
         /^# --- Ghostty session recording/ { next }
         { print }
-    ' "$ZSHRC" > "$tmp"
+    ' "$ZSHRC"
+}
 
-    if ! zsh -n "$tmp" 2>/dev/null; then
-        rm -f "$tmp"
-        die "rewritten .zshrc failed the syntax check; nothing changed."
+# Replace ~/.zshrc with the file $1 after a syntax check and a backup.
+write_zshrc() {
+    if ! zsh -n "$1" 2>/dev/null; then
+        rm -f "$1"
+        die "the new .zshrc failed the syntax check; nothing changed."
     fi
+    backup_zshrc
+    cat "$1" > "$ZSHRC"
+    rm -f "$1"
+}
 
-    cat "$tmp" > "$ZSHRC"
-    rm -f "$tmp"
+add_hook() {
+    if [ -f "$ZSHRC" ] && grep -qxF "$HOOK_LINE" "$ZSHRC"; then
+        say ".zshrc already sources the hook from $APP_DIR; leaving it unchanged."
+        return 0
+    fi
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
+    {
+        printf '%s\n' "$MARK_BEGIN" "$HOOK_LINE" "$MARK_END"
+        if [ -f "$ZSHRC" ]; then strip_hook; fi
+    } > "$tmp"
+    write_zshrc "$tmp"
+    say "Added the source block for $APP_DIR to $ZSHRC"
+}
+
+remove_hook() {
+    [ -f "$ZSHRC" ] || { say "No $ZSHRC; nothing to remove."; return 0; }
+    tmp=$(mktemp "${TMPDIR:-/tmp}/ghostty-zshrc.XXXXXX")
+    strip_hook > "$tmp"
+    if cmp -s "$tmp" "$ZSHRC"; then
+        rm -f "$tmp"
+        say "No Ghostty session logging block found in .zshrc."
+        return 0
+    fi
+    write_zshrc "$tmp"
     say "Removed the source block from $ZSHRC"
 }
 
@@ -172,7 +217,7 @@ check_python() {
         say "warning: python3 not found; sessions will write raw logs only."
         return 1
     fi
-    if ! python3 - "$TARGET_DIR" <<'PY'
+    if ! python3 - "$APP_DIR" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1] + "/vendor")
 import pyte
@@ -197,7 +242,7 @@ install_agent() {
     <key>ProgramArguments</key>
     <array>
         <string>$py</string>
-        <string>$TARGET_DIR/ghostty-log.py</string>
+        <string>$APP_DIR/ghostty-log.py</string>
         <string>daemon</string>
         <string>$LOG_DIR</string>
     </array>
@@ -221,12 +266,13 @@ PLISTEOF
         n=$((n + 1)); [ "$n" -lt 5 ] || break; sleep 1
     done
     if launchctl print "$GUI/$LABEL" >/dev/null 2>&1; then
-        # An update must not leave the old process running: restart the job on the files just installed.
+        # An update must not leave the old process running: restart the job on the current files.
         launchctl kickstart -k "$GUI/$LABEL" >/dev/null 2>&1 || :
         say "Started launchd agent $LABEL"
     else
-        say "warning: could not start the agent. Sessions still record raw logs; render them with:"
-        say "  $py $TARGET_DIR/ghostty-log.py daemon"
+        die "could not start the launchd agent $LABEL, so no .txt is written and no raw log is locked.
+  The new settings are saved; fix the cause and run ./install.sh -a again, or render by hand with:
+  $py $APP_DIR/ghostty-log.py daemon"
     fi
 }
 
@@ -240,13 +286,14 @@ remove_agent() {
 }
 
 forget_log_dir() {
-    # The program folder is never deleted (it may be your git checkout); only the saved log folder is forgotten.
+    # The program folder is never deleted (it is your git checkout); only the saved log folder is forgotten.
     rm -f "$LOG_DIR_FILE"
-    say "Program files were kept in $TARGET_DIR (delete them yourself if no longer needed)."
+    say "Program files were kept in $APP_DIR (delete them yourself if no longer needed)."
     say "Logs were kept in $LOG_DIR (delete manually if no longer needed)."
 }
 
 if [ "$MODE" = install ]; then
+    check_files
     command -v sandbox-exec >/dev/null 2>&1 ||
         say "warning: sandbox-exec not found; new sessions will NOT be recorded (the hook fails closed)."
     if [ -n "$NEW_LOG_DIR" ]; then
@@ -261,14 +308,44 @@ if [ "$MODE" = install ]; then
         say "    in the old folder stops updating, and raw logs there are no longer locked."
         say "  - Existing logs are not moved."
     fi
-    install_files
-    zsh -n "$TARGET_DIR/ghostty-session-log.zsh" || die "installed script failed the syntax check."
+fi
+
+# launchd refuses to load or unload jobs for sandboxed processes, and every recorded Ghostty session is
+# sandboxed: the daemon would be left stopped (install) or running (uninstall). Detected by trying to sandbox again.
+IN_SANDBOX=
+if command -v sandbox-exec >/dev/null 2>&1 && ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+    IN_SANDBOX=1
+    say "warning: this shell is a recorded Ghostty session (sandboxed); launchd refuses to start or stop the"
+    say "  daemon from here. Run the installer from a terminal that is not recorded, e.g. Terminal.app."
+fi
+
+if [ -z "$APPLY" ]; then
+    say "Dry run: nothing was changed. With -a (--apply) this would:"
+    if [ "$MODE" = install ]; then
+        say "  - run from the files in $APP_DIR (nothing is copied)"
+        say "  - make sure ~/.zshrc sources the hook from that folder"
+        say "  - write and (re)start the launchd agent $LABEL"
+        if [ -d "$LOG_DIR" ]; then say "  - record new sessions to $LOG_DIR"
+        else say "  - create $LOG_DIR and record new sessions there"; fi
+    else
+        say "  - stop and remove the launchd agent $LABEL"
+        say "  - remove the source block from ~/.zshrc (after a backup) and forget the saved log folder"
+        say "  - keep the program files in $APP_DIR and the logs in $LOG_DIR"
+    fi
+    say "Run the same command with -a to apply it, or ./install.sh -h for help."
+    exit 0
+fi
+[ -z "$IN_SANDBOX" ] || die "nothing changed: run ./install.sh -a from a terminal that is not recorded (e.g. Terminal.app)."
+
+if [ "$MODE" = install ]; then
+    umask 022
+    printf '%s\n' "$LOG_DIR" > "$LOG_DIR_FILE"
     add_hook
     if check_python; then
         install_agent
     else
         say "warning: daemon not installed; sessions still record raw logs."
-        say "  install python3 (or fix the installed files) and run ./install.sh again."
+        say "  install python3 (or fix the files) and run ./install.sh -a again."
     fi
     if [ -n "$MOVED" ]; then unlock_logs "$OLD_LOG_DIR"; fi
 
@@ -276,7 +353,7 @@ if [ "$MODE" = install ]; then
     say "Done. Open a new Ghostty window to start recording."
     say "  raw logs:   $LOG_DIR/*.raw.log"
     say "  text logs:  $LOG_DIR/*.txt   (written live by the daemon; errors in $LOG_DIR/daemon.err)"
-    say "  uninstall:  $TARGET_DIR/install.sh --uninstall"
+    say "  uninstall:  $APP_DIR/install.sh -a --uninstall"
 else
     remove_agent
     remove_hook

@@ -81,12 +81,11 @@ launchd
 | `vendor/` | 内置的 pyte 0.8.2 和 wcwidth 0.9.6，附带各自的许可证 |
 | `README.md`、`README.zh-CN.md`、`README.es.md` | 本文档 |
 
-在你的机器上生成的文件（`<time>` 为 `YYYYmmdd_HHMMSS`；`~/ghostty-logs` 是默认日志目录，见[日志目录](#日志目录)）：
+在你的机器上生成的文件（`<clone>` 是你克隆本仓库的任意位置；`<time>` 为 `YYYYmmdd_HHMMSS`；`~/ghostty-logs` 是默认日志目录，见[日志目录](#日志目录)）：
 
 | 路径 | 由谁创建 | 说明 |
 | --- | --- | --- |
-| `~/ghostty-session-log/` | `install.sh` | 提供文件的副本；如果你直接克隆到这个目录，它就是你的克隆本身。hook 和守护进程从这里运行 |
-| `~/ghostty-session-log/log-dir` | `install.sh` | 日志目录；hook 在每个会话启动时读取 |
+| `<clone>/log-dir` | `install.sh` | 日志目录；hook 在每个会话启动时读取（git 已忽略） |
 | `~/.zshrc` 中 `# >>> Ghostty session logging >>>` 标记之间的配置段 | `install.sh` | 加载 hook |
 | `~/.zshrc.bak-ghostty-<time>-<pid>` | `install.sh` | 每次修改 `.zshrc` 前的备份 |
 | `~/Library/LaunchAgents/com.ghostty-session-log.daemon.plist` | `install.sh` | launchd 代理 |
@@ -94,27 +93,38 @@ launchd
 | `~/ghostty-logs/ghostty_<time>_<pid>.txt` | 守护进程 | 纯文本记录；扩展属性 `com.ghostty-session-log.done` |
 | `~/ghostty-logs/daemon.err` | launchd | 守护进程错误输出 |
 
-`./install.sh --uninstall` 会停止守护进程，删除 plist、`.zshrc` 配置段和 `log-dir`，但不删除
-任何目录：`~/ghostty-session-log` 中的程序文件、日志和 `.zshrc` 备份都会保留。
+`./install.sh -a --uninstall` 会停止守护进程，删除 plist、`.zshrc` 配置段和 `log-dir`，但不删除
+任何目录：克隆目录、日志和 `.zshrc` 备份都会保留。
 旧版本的日志在扩展名前多一个 `_<token>`，仍会被正常渲染。
 
 ## 安装 / 卸载
 
+可以把仓库克隆到任意位置，然后在克隆目录中运行安装脚本。不会复制任何文件：`~/.zshrc`
+和 launchd 代理都直接指向克隆目录，所以安装期间请不要移动它（移动后在新位置再运行一次
+`./install.sh -a`）。
+
 ```sh
-./install.sh                  # 安装或更新：向 ~/.zshrc 添加一段配置（会先备份）并重启守护进程
-./install.sh --log-dir DIR    # 同上，并把新会话记录到 DIR 而不是 ~/ghostty-logs
-./install.sh --uninstall      # 停止并移除守护进程，移除配置段；程序文件和日志保留
+./install.sh -h                   # 帮助：所有选项及示例（不带参数时也会显示）
+./install.sh -a                   # 安装或更新：向 ~/.zshrc 添加一段配置（会先备份）并重启守护进程
+./install.sh -a --log-dir DIR     # 同上，并把新会话记录到 DIR 而不是 ~/ghostty-logs
+./install.sh -a --uninstall       # 停止并移除守护进程，移除配置段；程序文件和日志保留
 ```
 
-然后打开一个新的 Ghostty 窗口。更新文件后（例如 `git pull` 之后）再次运行
-`./install.sh`：它会把文件复制到 `~/ghostty-session-log`（如果你的克隆就是这个目录，
-则直接使用原文件）并重启正在运行的守护进程，不需要单独重启。
+不加 `-a`（`--apply`）不会做任何修改：同样的命令去掉 `-a` 就是演练，只打印将要执行
+的操作和相关警告。
+
+请在不被录制的终端（例如 Terminal.app）中运行 `./install.sh -a`。每个被录制的
+Ghostty 会话都在沙盒中，launchd 拒绝从沙盒内启动或停止守护进程，因此安装脚本会在
+那里停下，不做任何修改。
+
+然后打开一个新的 Ghostty 窗口。更新克隆后（例如 `git pull` 之后）再次运行
+`./install.sh -a`：它会用新文件重启正在运行的守护进程，不需要单独重启。
 
 ### 日志目录
 
 日志默认写入 `~/ghostty-logs`，可以用 `--log-dir` 另选目录。所选目录保存在
-`~/ghostty-session-log/log-dir`，之后的更新会沿用；本文其余部分用 `~/ghostty-logs`
-指代当前使用的目录。该目录不能位于程序目录 `~/ghostty-session-log` 之内。卸载会
+`<clone>/log-dir`，之后的更新会沿用；本文其余部分用 `~/ghostty-logs`
+指代当前使用的目录。该目录不能位于克隆目录之内。卸载会
 清除这个选择，之后重新安装时从 `~/ghostty-logs` 开始。
 
 对已有安装更改目录后，新的 Ghostty 会话才会使用新目录；已经打开的会话继续写入旧
@@ -160,7 +170,7 @@ launchd
 | --- | --- |
 | Ghostty 运行中 | 全部锁定，旧会话也一样。新会话的日志在第一次输出后才锁定，因为 `script` 打开文件时会截断它 |
 | Ghostty 退出或崩溃 | 立即全部解锁。想提前解锁，运行 `chflags nouappnd ~/ghostty-logs/*.raw.log` |
-| 守护进程停止（正常停止，或 `./install.sh --uninstall`） | 退出前全部解锁。如果它被杀掉，锁会保留到 launchd 把它重新拉起 |
+| 守护进程停止（正常停止，或 `./install.sh -a --uninstall`） | 退出前全部解锁。如果它被杀掉，锁会保留到 launchd 把它重新拉起 |
 
 ### 重新开始一个 `.txt`
 
