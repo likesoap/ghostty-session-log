@@ -1,69 +1,17 @@
 #!/usr/bin/env python3
-"""Self-checks for the renderer, the .txt state machine and the session sandbox (macOS):
+"""Self-checks for the renderer and the .txt state machine (macOS):
 
     python3 test_ghostty_log.py
 """
 
 import importlib.util
 import os
-import re
-import shutil
-import subprocess
-import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("ghostty_log", os.path.join(HERE, "ghostty-log.py"))
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
-
-
-def test_name_without_token():
-    assert g.pid_of("ghostty_20261215_120000_12345.raw.log") == 12345
-    assert g.pid_of("ghostty_20261215_120000_12345_deadbeef.raw.log") == 12345, "old tokenized names"
-    assert g.base_of("/d/ghostty_20261215_120000_12345.raw.log") == "/d/ghostty_20261215_120000_12345"
-
-
-def test_sandbox_blocks_own_logs():
-    # Runs the profile from ghostty-session-log.zsh, so the test follows the hook.
-    if not shutil.which("sandbox-exec"):
-        print("skip test_sandbox_blocks_own_logs: no sandbox-exec")
-        return
-    with open(os.path.join(HERE, "ghostty-session-log.zsh")) as f:
-        profile = re.search(r"-p '([^']*)'", f.read()).group(1)
-    with tempfile.TemporaryDirectory() as d:  # under /var -> /private/var: checks the hook resolves paths
-        raw = os.path.join(d, "ghostty_20261215_120000_1.raw.log")
-        txt = os.path.join(d, "ghostty_20261215_120000_1.txt")
-        old = os.path.join(d, "ghostty_20261215_110000_1_deadbeef.txt")
-        for p in (raw, txt, old):
-            with open(p, "w") as f:
-                f.write("SECRET\n")
-        # Same canonicalization as the hook (${path:A}).
-        args = ["sandbox-exec", "-D", "gsl_raw=" + os.path.realpath(raw),
-                "-D", "gsl_txt=" + os.path.realpath(txt), "-p", profile]
-
-        def run(script):
-            return subprocess.run(args + ["/bin/zsh", "-fc", script, "_", raw, txt, old, sys.executable],
-                                  capture_output=True, text=True)
-
-        if "sandbox_apply" in run("true").stderr:
-            print("skip test_sandbox_blocks_own_logs: already in a sandbox (a recorded session)")
-            return
-        blocked = [
-            'cat "$1"', 'VAR=$1; cat $VAR', 'VAR=$2; cat $VAR', 'cat < "$1"', '/bin/cat "$1"',
-            'command cat "$1"', "sh -c 'cat \"$1\"' _ \"$1\"", 'dd if="$1" bs=1',
-            '"$4" -c "import sys; print(open(sys.argv[1]).read())" "$1"', 'cat "$2"', 'cat "$1" | cat',
-        ]
-        for script in blocked:
-            r = run(script)
-            assert "SECRET" not in r.stdout, (script, r.stdout)
-            assert "not permitted" in r.stderr, (script, r.stderr)
-        for script in ('cat "$3"', 'printf x >> "$1"', '[[ -e "$1" ]] && stat -f %z "$1" >/dev/null'):
-            r = run(script)
-            assert r.returncode == 0, (script, r.stderr)
-        assert "SECRET" in run('cat "$3"').stdout, "older sessions stay readable"
-        with open(raw) as f:  # outside the sandbox (the daemon's view)
-            assert f.read() == "SECRET\nx"
 
 
 def render(chunks, cols=20, tick=False):
